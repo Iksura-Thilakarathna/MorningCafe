@@ -61,7 +61,8 @@ class DatabaseHelper {
       await db.execute('PRAGMA journal_mode = WAL');
       await db.execute('PRAGMA synchronous = NORMAL');
       await db.execute('PRAGMA temp_store = MEMORY');
-      await db.execute('PRAGMA cache_size = -4000');
+      await db.execute('PRAGMA mmap_size = 67108864'); // 64 MB memory-mapped I/O for zero-syscall reads on slow eMMC flash
+      await db.execute('PRAGMA cache_size = -10000'); // 10 MB page cache to keep active tables resident in RAM
     } catch (_) {
       // In-memory or restricted test environments fallback gracefully
     }

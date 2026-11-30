@@ -75,22 +75,44 @@ class _InventoryScreenState extends State<InventoryScreen> {
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
               onRefresh: _loadInventory,
-              child: SingleChildScrollView(
+              child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildValuationBanner(totalValuation),
-                    const SizedBox(height: 14),
-                    _buildQuickActionToolbar(),
-                    const SizedBox(height: 14),
-                    _buildSearchField(),
-                    const SizedBox(height: 16),
-                    _buildIngredientsList(filtered),
-                    const SizedBox(height: 30),
-                  ],
-                ),
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildValuationBanner(totalValuation),
+                          const SizedBox(height: 14),
+                          _buildQuickActionToolbar(),
+                          const SizedBox(height: 14),
+                          _buildSearchField(),
+                          const SizedBox(height: 16),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (filtered.isEmpty)
+                    const SliverToBoxAdapter(
+                      child: Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(32),
+                          child: Text('No ingredients found.'),
+                        ),
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 30),
+                      sliver: SliverList.separated(
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (ctx, idx) => _buildIngredientCard(filtered[idx]),
+                      ),
+                    ),
+                ],
               ),
             ),
     );
@@ -186,131 +208,113 @@ class _InventoryScreenState extends State<InventoryScreen> {
     );
   }
 
-  Widget _buildIngredientsList(List<Map<String, dynamic>> items) {
-    if (items.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(32),
-          child: Text('No ingredients found.'),
-        ),
-      );
-    }
-
+  Widget _buildIngredientCard(Map<String, dynamic> it) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return ListView.separated(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: items.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (ctx, idx) {
-        final it = items[idx];
-        final id = it['id'] as int;
-        final name = it['name'] as String;
-        final unit = it['measurement_unit'] as String;
-        final usable = (it['usable_stock'] as num).toDouble();
-        final expired = (it['expired_stock'] as num).toDouble();
-        final minStock = (it['min_stock_level'] as num).toDouble();
-        final val = (it['inventory_value'] as num).toDouble();
-        final nextExp = it['next_expiry_date'] as String?;
+    final id = it['id'] as int;
+    final name = it['name'] as String;
+    final unit = it['measurement_unit'] as String;
+    final usable = (it['usable_stock'] as num).toDouble();
+    final expired = (it['expired_stock'] as num).toDouble();
+    final minStock = (it['min_stock_level'] as num).toDouble();
+    final val = (it['inventory_value'] as num).toDouble();
+    final nextExp = it['next_expiry_date'] as String?;
 
-        final isLowStock = minStock > 0 && usable <= minStock;
-        final hasExpired = expired > 0.0001;
+    final isLowStock = minStock > 0 && usable <= minStock;
+    final hasExpired = expired > 0.0001;
 
-        return Card(
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () => _showBatchesDialog(id, name, unit),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    return Card(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => _showBatchesDialog(id, name, unit),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        name,
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 15,
-                          color: isDark ? AppColors.textDark : AppColors.darkText,
-                        ),
-                      ),
-                      Text(
-                        Formatters.currency(val),
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: isDark ? AppColors.highlightYellow : AppColors.primary,
-                        ),
-                      ),
-                    ],
+                  Text(
+                    name,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Text(
-                        'Usable: ${Formatters.quantity(usable, unit)}${usable > 0 && val > 0 ? ' • ${Formatters.currency(val / usable)}/${unit == 'pieces' ? 'pc' : unit}' : ''}',
+                  Text(
+                    Formatters.currency(val),
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: isDark ? AppColors.highlightYellow : AppColors.primary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Text(
+                    'Usable: ${Formatters.quantity(usable, unit)}${usable > 0 && val > 0 ? ' • ${Formatters.currency(val / usable)}/${unit == 'pieces' ? 'pc' : unit}' : ''}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: isLowStock
+                          ? (isDark ? AppColors.highlightRed : AppColors.danger)
+                          : (isDark ? AppColors.textDark : AppColors.darkText),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (isLowStock)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: isDark ? AppColors.darkDangerBackground : const Color(0xFFFEF2F2),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        'LOW STOCK',
                         style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: isLowStock
-                              ? (isDark ? AppColors.highlightRed : AppColors.danger)
-                              : (isDark ? AppColors.textDark : AppColors.darkText),
+                          fontSize: 10,
+                          color: isDark ? AppColors.highlightRed : AppColors.danger,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      if (isLowStock)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: isDark ? AppColors.darkDangerBackground : const Color(0xFFFEF2F2),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            'LOW STOCK',
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: isDark ? AppColors.highlightRed : AppColors.danger,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
+                    ),
+                  if (hasExpired) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: isDark ? AppColors.darkWarningBackground : const Color(0xFFFFFBEB),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        '${Formatters.quantity(expired, unit)} EXPIRED',
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: isDark ? AppColors.highlightOrange : AppColors.warning,
+                          fontWeight: FontWeight.bold,
                         ),
-                      if (hasExpired) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: isDark ? AppColors.darkWarningBackground : const Color(0xFFFFFBEB),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            '${Formatters.quantity(expired, unit)} EXPIRED',
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: isDark ? AppColors.highlightOrange : AppColors.warning,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  if (nextExp != null) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Next batch expiry: $nextExp',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
                       ),
                     ),
                   ],
                 ],
               ),
-            ),
+              if (nextExp != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Next batch expiry: $nextExp',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                  ),
+                ),
+              ],
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
