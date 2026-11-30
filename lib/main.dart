@@ -11,6 +11,23 @@ void main() {
   runApp(const ProviderScope(child: MorningCafeApp()));
 }
 
+/// Lightweight scroll behavior tailored for smooth 60fps scrolling on budget Android Go devices.
+/// Eliminates the GPU stretch-overscroll shader mesh deformation and uses lightweight physics.
+class AppScrollBehavior extends MaterialScrollBehavior {
+  const AppScrollBehavior();
+
+  @override
+  Widget buildOverscrollIndicator(BuildContext context, Widget child, ScrollableDetails details) {
+    // Return child directly to disable stretch_effect.frag shader compilation
+    return child;
+  }
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    return const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
+  }
+}
+
 class MorningCafeApp extends StatefulWidget {
   const MorningCafeApp({super.key});
 
@@ -95,6 +112,7 @@ class _MorningCafeAppState extends State<MorningCafeApp> {
     return MaterialApp(
       title: 'Morning Cafe Business Manager',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const AppScrollBehavior(),
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: _themeMode,
@@ -114,12 +132,10 @@ class _MorningCafeAppState extends State<MorningCafeApp> {
                             decoration: BoxDecoration(
                               color: Colors.white,
                               borderRadius: BorderRadius.circular(24),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: isDark ? 0.4 : 0.1),
-                                  blurRadius: 10,
-                                ),
-                              ],
+                              border: Border.all(
+                                color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                                width: 1.5,
+                              ),
                             ),
                             padding: const EdgeInsets.all(8),
                             child: ClipRRect(

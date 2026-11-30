@@ -533,6 +533,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             SizedBox(
               height: 180,
               child: BarChart(
+                swapAnimationDuration: Duration.zero,
                 BarChartData(
                   alignment: BarChartAlignment.spaceAround,
                   maxY: _getMaxY(daily),
