@@ -87,25 +87,30 @@ class DatabaseHelper {
 
       if (salad.isNotEmpty) {
         final saladId = salad.first['id'] as int;
-        await db.update(
-          'ingredients',
-          {
-            'measurement_unit': 'grams',
-            'min_stock_level': 100.0,
-            'updated_at': now,
-          },
-          where: 'id = ?',
-          whereArgs: [saladId],
-        );
+        final currentUnit = salad.first['measurement_unit'] as String?;
 
+        if (currentUnit != 'grams') {
+          await db.update(
+            'ingredients',
+            {
+              'measurement_unit': 'grams',
+              'min_stock_level': 100.0,
+              'updated_at': now,
+            },
+            where: 'id = ?',
+            whereArgs: [saladId],
+          );
+        }
+
+        // Only migrate legacy non-gram recipe items so custom user edits in grams are preserved
         await db.update(
           'product_recipe_items',
           {
             'quantity': 10.0,
             'unit': 'grams',
           },
-          where: 'ingredient_id = ?',
-          whereArgs: [saladId],
+          where: 'ingredient_id = ? AND unit != ?',
+          whereArgs: [saladId, 'grams'],
         );
 
         final existingKg = await db.query(
@@ -214,7 +219,9 @@ class DatabaseHelper {
       );
 
       int tomatoId;
+      bool needsRecipeMigration = false;
       if (existingTomato.isEmpty) {
+        needsRecipeMigration = true;
         tomatoId = await db.insert('ingredients', {
           'id': 10,
           'name': 'Tomatoes',
@@ -245,23 +252,40 @@ class DatabaseHelper {
         });
       } else {
         tomatoId = existingTomato.first['id'] as int;
-        await db.update(
-          'ingredients',
-          {
-            'name': 'Tomatoes',
-            'measurement_unit': 'grams',
-            'min_stock_level': 200.0,
-            'updated_at': now,
-          },
-          where: 'id = ?',
-          whereArgs: [tomatoId],
-        );
+        final currentName = existingTomato.first['name'] as String?;
+        final currentUnit = existingTomato.first['measurement_unit'] as String?;
 
-        await db.delete(
-          'unit_conversions',
-          where: 'ingredient_id = ? AND stock_unit = ?',
-          whereArgs: [tomatoId, 'slices'],
-        );
+        if (currentName != 'Tomatoes' || currentUnit != 'grams') {
+          needsRecipeMigration = true;
+          await db.update(
+            'ingredients',
+            {
+              'name': 'Tomatoes',
+              'measurement_unit': 'grams',
+              'min_stock_level': 200.0,
+              'updated_at': now,
+            },
+            where: 'id = ?',
+            whereArgs: [tomatoId],
+          );
+
+          await db.delete(
+            'unit_conversions',
+            where: 'ingredient_id = ? AND stock_unit = ?',
+            whereArgs: [tomatoId, 'slices'],
+          );
+
+          // Convert only legacy non-gram recipe items so custom user edits in grams are preserved
+          await db.update(
+            'product_recipe_items',
+            {
+              'quantity': 20.0,
+              'unit': 'grams',
+            },
+            where: 'ingredient_id = ? AND unit != ?',
+            whereArgs: [tomatoId, 'grams'],
+          );
+        }
 
         final existingKg = await db.query(
           'unit_conversions',
@@ -294,47 +318,39 @@ class DatabaseHelper {
         }
       }
 
-      // Add/Update Tomatoes in Omelette Burger recipe (product id 3)
-      final burgerProduct = await db.query('products', where: 'name = ?', whereArgs: ['Omelette Burger']);
-      if (burgerProduct.isNotEmpty) {
-        final pid = burgerProduct.first['id'] as int;
-        final recipe = await db.query('product_recipes', where: 'product_id = ?', whereArgs: [pid]);
-        if (recipe.isNotEmpty) {
-          final rid = recipe.first['id'] as int;
-          await db.update('product_recipes', {
-            'description': '1 burger bun, 1 egg, mayo, salad, tomatoes',
-            'updated_at': now,
-          }, where: 'id = ?', whereArgs: [rid]);
+      // Add Tomatoes to Omelette Burger recipe only during initial setup / legacy migration
+      if (needsRecipeMigration) {
+        final burgerProduct = await db.query('products', where: 'name = ?', whereArgs: ['Omelette Burger']);
+        if (burgerProduct.isNotEmpty) {
+          final pid = burgerProduct.first['id'] as int;
+          final recipe = await db.query('product_recipes', where: 'product_id = ?', whereArgs: [pid]);
+          if (recipe.isNotEmpty) {
+            final rid = recipe.first['id'] as int;
+            await db.update('product_recipes', {
+              'description': '1 burger bun, 1 egg, mayo, salad, tomatoes',
+              'updated_at': now,
+            }, where: 'id = ?', whereArgs: [rid]);
 
-          final versions = await db.query(
-            'product_recipe_versions',
-            where: 'recipe_id = ? ORDER BY version_number DESC',
-            whereArgs: [rid],
-          );
-          if (versions.isNotEmpty) {
-            final vid = versions.first['id'] as int;
-            final existingItems = await db.query(
-              'product_recipe_items',
-              where: 'recipe_version_id = ? AND ingredient_id = ?',
-              whereArgs: [vid, tomatoId],
+            final versions = await db.query(
+              'product_recipe_versions',
+              where: 'recipe_id = ? ORDER BY version_number DESC',
+              whereArgs: [rid],
             );
-            if (existingItems.isEmpty) {
-              await db.insert('product_recipe_items', {
-                'recipe_version_id': vid,
-                'ingredient_id': tomatoId,
-                'quantity': 20.0,
-                'unit': 'grams',
-              });
-            } else {
-              await db.update(
+            if (versions.isNotEmpty) {
+              final vid = versions.first['id'] as int;
+              final existingItems = await db.query(
                 'product_recipe_items',
-                {
-                  'quantity': 20.0,
-                  'unit': 'grams',
-                },
                 where: 'recipe_version_id = ? AND ingredient_id = ?',
                 whereArgs: [vid, tomatoId],
               );
+              if (existingItems.isEmpty) {
+                await db.insert('product_recipe_items', {
+                  'recipe_version_id': vid,
+                  'ingredient_id': tomatoId,
+                  'quantity': 20.0,
+                  'unit': 'grams',
+                });
+              }
             }
           }
         }

@@ -1,7 +1,12 @@
+import 'package:flutter/foundation.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/audit_service.dart';
+import '../../../core/utils/formatters.dart';
 
 class RecipeService {
+  /// Global revision counter incremented whenever a recipe version is created or updated.
+  static final ValueNotifier<int> recipeChanges = ValueNotifier<int>(0);
+
   final DatabaseHelper _dbHelper;
 
   RecipeService([DatabaseHelper? dbHelper]) : _dbHelper = dbHelper ?? DatabaseHelper.instance;
@@ -17,7 +22,7 @@ class RecipeService {
   }
 
   Future<Map<String, dynamic>?> getActiveRecipeVersion(int recipeId, [String? targetDate]) async {
-    final date = targetDate ?? DateTime.now().toIso8601String().substring(0, 10);
+    final date = targetDate ?? Formatters.date(DateTime.now());
     final db = await _dbHelper.database;
     final res = await db.query(
       'product_recipe_versions',
@@ -68,7 +73,7 @@ class RecipeService {
     final db = await _dbHelper.database;
     final now = DateTime.now().toIso8601String();
 
-    return await db.transaction((txn) async {
+    final versionId = await db.transaction((txn) async {
       final latest = await txn.query(
         'product_recipe_versions',
         columns: ['version_number'],
@@ -106,6 +111,9 @@ class RecipeService {
 
       return vid;
     });
+
+    recipeChanges.value++;
+    return versionId;
   }
 
   /// Calculates theoretical ingredient consumption for a product and quantity sold

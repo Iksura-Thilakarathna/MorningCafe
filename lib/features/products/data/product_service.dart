@@ -1,7 +1,11 @@
+import 'package:flutter/foundation.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/audit_service.dart';
 
 class ProductService {
+  /// Global revision counter incremented whenever a product or its selling price changes.
+  static final ValueNotifier<int> productChanges = ValueNotifier<int>(0);
+
   final DatabaseHelper _dbHelper;
 
   ProductService([DatabaseHelper? dbHelper]) : _dbHelper = dbHelper ?? DatabaseHelper.instance;
@@ -42,8 +46,8 @@ class ProductService {
 
     final now = DateTime.now().toIso8601String();
 
-    return await db.transaction((txn) async {
-      final pid = await txn.insert('products', {
+    final pid = await db.transaction((txn) async {
+      final insertedId = await txn.insert('products', {
         'name': cleanName,
         'description': description?.trim(),
         'selling_price': sellingPrice,
@@ -54,7 +58,7 @@ class ProductService {
 
       // Record price history
       await txn.insert('product_price_history', {
-        'product_id': pid,
+        'product_id': insertedId,
         'old_price': 0.00,
         'new_price': sellingPrice,
         'changed_at': now,
@@ -65,14 +69,17 @@ class ProductService {
       await AuditService.log(
         actionType: 'insert',
         tableName: 'products',
-        recordId: pid,
+        recordId: insertedId,
         newValues: {'name': cleanName, 'price': sellingPrice},
         description: 'Created product: $cleanName with price LKR $sellingPrice',
         txn: txn,
       );
 
-      return pid;
+      return insertedId;
     });
+
+    productChanges.value++;
+    return pid;
   }
 
   Future<void> updateProduct({
@@ -134,6 +141,8 @@ class ProductService {
         txn: txn,
       );
     });
+
+    productChanges.value++;
   }
 
   Future<void> toggleProductStatus(int id, bool isActive) async {
@@ -145,6 +154,7 @@ class ProductService {
       where: 'id = ?',
       whereArgs: [id],
     );
+    productChanges.value++;
   }
 
   Future<List<Map<String, dynamic>>> getPriceHistory(int productId) async {

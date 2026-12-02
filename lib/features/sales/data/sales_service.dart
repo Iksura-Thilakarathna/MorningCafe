@@ -349,7 +349,10 @@ class SalesService {
     });
   }
 
-  Future<List<Map<String, dynamic>>> previewRecipeRequirements(Map<int, int> productQuantities) async {
+  Future<List<Map<String, dynamic>>> previewRecipeRequirements(
+    Map<int, int> productQuantities, {
+    String? saleDate,
+  }) async {
     final aggregated = <int, Map<String, dynamic>>{};
 
     for (final entry in productQuantities.entries) {
@@ -360,7 +363,7 @@ class SalesService {
       final recipe = await _recipeService.getRecipeForProduct(pid);
       if (recipe == null) continue;
 
-      final version = await _recipeService.getActiveRecipeVersion(recipe['id'] as int);
+      final version = await _recipeService.getActiveRecipeVersion(recipe['id'] as int, saleDate);
       if (version == null) continue;
 
       final items = await _recipeService.getRecipeItems(version['id'] as int);
