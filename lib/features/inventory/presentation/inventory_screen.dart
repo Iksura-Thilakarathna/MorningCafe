@@ -7,7 +7,9 @@ import 'stock_movements_screen.dart';
 import 'stock_reconciliation_screen.dart';
 
 class InventoryScreen extends StatefulWidget {
-  const InventoryScreen({super.key});
+  final bool isActive;
+
+  const InventoryScreen({super.key, this.isActive = true});
 
   @override
   State<InventoryScreen> createState() => _InventoryScreenState();
@@ -17,6 +19,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
   final InventoryService _inventoryService = InventoryService();
   List<Map<String, dynamic>> _items = [];
   bool _isLoading = true;
+  int _loadSequence = 0;
   String _searchQuery = '';
 
   @override
@@ -25,10 +28,21 @@ class _InventoryScreenState extends State<InventoryScreen> {
     _loadInventory();
   }
 
-  Future<void> _loadInventory() async {
-    setState(() => _isLoading = true);
+  @override
+  void didUpdateWidget(covariant InventoryScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isActive && widget.isActive) {
+      _loadInventory(showLoader: false);
+    }
+  }
+
+  Future<void> _loadInventory({bool showLoader = true}) async {
+    final seq = ++_loadSequence;
+    if (showLoader || _items.isEmpty) {
+      setState(() => _isLoading = true);
+    }
     final data = await _inventoryService.getInventoryDashboard();
-    if (mounted) {
+    if (mounted && seq == _loadSequence) {
       setState(() {
         _items = data;
         _isLoading = false;

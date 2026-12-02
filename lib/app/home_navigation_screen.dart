@@ -41,16 +41,19 @@ class _HomeNavigationScreenState extends State<HomeNavigationScreen> {
         index: _currentIndex,
         children: [
           _loadedTabs.contains(0)
-              ? DashboardScreen(onNavigateTab: _onTabSelected)
+              ? DashboardScreen(
+                  onNavigateTab: _onTabSelected,
+                  isActive: _currentIndex == 0,
+                )
               : const SizedBox.shrink(),
           _loadedTabs.contains(1)
               ? SalesScreen(isActive: _currentIndex == 1)
               : const SizedBox.shrink(),
           _loadedTabs.contains(2)
-              ? const InventoryScreen()
+              ? InventoryScreen(isActive: _currentIndex == 2)
               : const SizedBox.shrink(),
           _loadedTabs.contains(3)
-              ? const FinanceScreen()
+              ? FinanceScreen(isActive: _currentIndex == 3)
               : const SizedBox.shrink(),
           _loadedTabs.contains(4)
               ? MoreScreen(

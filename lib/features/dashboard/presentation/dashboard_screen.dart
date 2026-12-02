@@ -11,8 +11,13 @@ import '../../wastage/presentation/wastage_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final Function(int) onNavigateTab;
+  final bool isActive;
 
-  const DashboardScreen({super.key, required this.onNavigateTab});
+  const DashboardScreen({
+    super.key,
+    required this.onNavigateTab,
+    this.isActive = true,
+  });
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -26,6 +31,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   late String _startDate;
   late String _endDate;
   bool _isLoading = true;
+  int _loadSequence = 0;
   Map<String, dynamic>? _reportData;
   List<Map<String, dynamic>> _inventoryData = [];
 
@@ -33,6 +39,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void initState() {
     super.initState();
     _applyFilter('Last 7 Days');
+  }
+
+  @override
+  void didUpdateWidget(covariant DashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isActive && widget.isActive) {
+      _loadDashboardData(showLoader: false);
+    }
   }
 
   void _applyFilter(String filter) {
@@ -71,20 +85,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _loadDashboardData();
   }
 
-  Future<void> _loadDashboardData() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadDashboardData({bool showLoader = true}) async {
+    final seq = ++_loadSequence;
+    if (showLoader || _reportData == null) {
+      setState(() => _isLoading = true);
+    }
     try {
-      final report = await _financeService.calculate(_startDate, _endDate);
-      final inventory = await _inventoryService.getInventoryDashboard();
-      if (mounted) {
+      final results = await Future.wait([
+        _financeService.calculate(_startDate, _endDate),
+        _inventoryService.getInventoryDashboard(),
+      ]);
+      if (mounted && seq == _loadSequence) {
         setState(() {
-          _reportData = report;
-          _inventoryData = inventory;
+          _reportData = results[0] as Map<String, dynamic>;
+          _inventoryData = results[1] as List<Map<String, dynamic>>;
           _isLoading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && seq == _loadSequence) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error loading dashboard: $e'), backgroundColor: AppColors.danger),

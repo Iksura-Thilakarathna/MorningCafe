@@ -6,7 +6,9 @@ import '../../income_expense/data/income_expense_service.dart';
 import '../data/finance_service.dart';
 
 class FinanceScreen extends StatefulWidget {
-  const FinanceScreen({super.key});
+  final bool isActive;
+
+  const FinanceScreen({super.key, this.isActive = true});
 
   @override
   State<FinanceScreen> createState() => _FinanceScreenState();
@@ -21,6 +23,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
   List<Map<String, dynamic>> _expenseList = [];
   Map<String, dynamic>? _cashFlowData;
   bool _isLoading = true;
+  int _loadSequence = 0;
 
   @override
   void initState() {
@@ -29,22 +32,35 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     _loadData();
   }
 
-  Future<void> _loadData() async {
-    setState(() => _isLoading = true);
+  @override
+  void didUpdateWidget(covariant FinanceScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isActive && widget.isActive) {
+      _loadData(showLoader: false);
+    }
+  }
+
+  Future<void> _loadData({bool showLoader = true}) async {
+    final seq = ++_loadSequence;
+    if (showLoader || _cashFlowData == null) {
+      setState(() => _isLoading = true);
+    }
     final now = DateTime.now();
     final startOfWeek = now.subtract(Duration(days: now.weekday - 1));
     final sDate = Formatters.date(startOfWeek);
     final eDate = Formatters.date(now);
 
-    final inc = await _incomeExpenseService.getIncomeList();
-    final exp = await _incomeExpenseService.getExpensesList();
-    final cf = await _financeService.calculate(sDate, eDate);
+    final results = await Future.wait([
+      _incomeExpenseService.getIncomeList(),
+      _incomeExpenseService.getExpensesList(),
+      _financeService.calculate(sDate, eDate),
+    ]);
 
-    if (mounted) {
+    if (mounted && seq == _loadSequence) {
       setState(() {
-        _incomeList = inc;
-        _expenseList = exp;
-        _cashFlowData = cf;
+        _incomeList = results[0] as List<Map<String, dynamic>>;
+        _expenseList = results[1] as List<Map<String, dynamic>>;
+        _cashFlowData = results[2] as Map<String, dynamic>;
         _isLoading = false;
       });
     }

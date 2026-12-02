@@ -1150,5 +1150,82 @@ void main() {
       expect(recordedSalad['theoretical_quantity'], equals(30.0));
       expect(recordedSalad['actual_quantity'], equals(30.0));
     });
+
+    // -------------------------------------------------------------
+    // Test 22: User scenario - 10 sausage buns + 6 omelette buns with 50 sausages, 25 eggs, 4 salad (0.5/omelette bun)
+    // -------------------------------------------------------------
+    test('22. Real scenario verification: 50 sausages, 25 eggs, 4 salad -> sell 10 sausage buns + 6 omelette buns (0.5 salad/omelette)', () async {
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final ingredients = await ingredientService.getIngredients();
+
+      final sausageId = ingredients.firstWhere((i) => i['name'] == 'Sausages')['id'] as int;
+      final eggId = ingredients.firstWhere((i) => i['name'] == 'Eggs')['id'] as int;
+      final saladId = ingredients.firstWhere((i) => (i['name'] as String).toLowerCase().contains('salad'))['id'] as int;
+
+      // 1. Opening stock before today's sale (sauces deliberately unstocked / ignored)
+      // Sausages: 50 @ LKR 25 = 1,250; Eggs: 25 @ LKR 38 = 950; Salad: 4 @ LKR 10 = 40 -> Total = LKR 2,240
+      await inventoryService.recordOpeningStock(ingredientId: sausageId, quantity: 50.0, unitCost: 25.0, date: today);
+      await inventoryService.recordOpeningStock(ingredientId: eggId, quantity: 25.0, unitCost: 38.0, date: today);
+      await inventoryService.recordOpeningStock(ingredientId: saladId, quantity: 4.0, unitCost: 10.0, date: today);
+
+      // 2. Configure recipes:
+      // Single Sausage Bun (1): NO salad leaves
+      final singleRecipe = await recipeService.getRecipeForProduct(1);
+      final singleV1 = await recipeService.getActiveRecipeVersion(singleRecipe!['id'] as int, today);
+      final singleItemsV1 = await recipeService.getRecipeItems(singleV1!['id'] as int);
+      await recipeService.createNewRecipeVersion(
+        recipeId: singleRecipe['id'] as int,
+        effectiveFrom: today,
+        notes: 'No salad leaves in sausage bun',
+        items: singleItemsV1
+            .where((it) => it['ingredient_id'] != saladId)
+            .map((it) => {'ingredient_id': it['ingredient_id'], 'quantity': it['quantity'], 'unit': it['unit']})
+            .toList(),
+      );
+
+      // Omelette Burger (3): 0.5 salad leaves per bun
+      final burgerRecipe = await recipeService.getRecipeForProduct(3);
+      final burgerV1 = await recipeService.getActiveRecipeVersion(burgerRecipe!['id'] as int, today);
+      final burgerItemsV1 = await recipeService.getRecipeItems(burgerV1!['id'] as int);
+      await recipeService.createNewRecipeVersion(
+        recipeId: burgerRecipe['id'] as int,
+        effectiveFrom: today,
+        notes: '0.5 salad leaves per omelette burger',
+        items: burgerItemsV1
+            .map((it) => {
+                  'ingredient_id': it['ingredient_id'],
+                  'quantity': it['ingredient_id'] == saladId ? 0.5 : it['quantity'],
+                  'unit': it['unit'],
+                })
+            .toList(),
+      );
+
+      // 3. Record today's sale: 10 Single Sausage Buns + 6 Omelette Burgers
+      final saleId = await salesService.recordDailySales(
+        saleDate: today,
+        productQuantities: {1: 10, 3: 6},
+      );
+      expect(saleId, isPositive);
+
+      // 4. Verify remaining usable stock:
+      // Sausages: 50 - 10 = 40
+      // Eggs: 25 - 6 = 19
+      // Salad: 4 - (6 * 0.5) = 1.0
+      expect(await inventoryService.getUsableStock(sausageId, today), equals(40.0));
+      expect(await inventoryService.getUsableStock(eggId, today), equals(19.0));
+      expect(await inventoryService.getUsableStock(saladId, today), equals(1.0));
+
+      // 5. Verify financial summary for today
+      final summary = await financeService.calculate(today, today);
+      // Revenue: 10*120 + 6*150 = 1,200 + 900 = 2,100
+      expect(summary['sales_revenue'], equals(2100.0));
+      // COGS: 10*25 (sausages) + 6*38 (eggs) + 3*10 (salad) = 250 + 228 + 30 = 508
+      expect(summary['cogs'], equals(508.0));
+      expect(summary['gross_profit'], equals(1592.0));
+      expect(summary['net_profit'], equals(1592.0));
+      // Closing stock value: 40*25 + 19*38 + 1*10 = 1,000 + 722 + 10 = 1,732
+      expect(summary['closing_inventory_value'], equals(1732.0));
+      expect(await inventoryService.getTotalInventoryValuation(), equals(1732.0));
+    });
   });
 }
