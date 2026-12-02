@@ -44,7 +44,7 @@ class _HomeNavigationScreenState extends State<HomeNavigationScreen> {
               ? DashboardScreen(onNavigateTab: _onTabSelected)
               : const SizedBox.shrink(),
           _loadedTabs.contains(1)
-              ? const SalesScreen()
+              ? SalesScreen(isActive: _currentIndex == 1)
               : const SizedBox.shrink(),
           _loadedTabs.contains(2)
               ? const InventoryScreen()

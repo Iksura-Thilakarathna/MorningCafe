@@ -6,7 +6,9 @@ import '../../recipes/data/recipe_service.dart';
 import '../data/sales_service.dart';
 
 class SalesScreen extends StatefulWidget {
-  const SalesScreen({super.key});
+  final bool isActive;
+
+  const SalesScreen({super.key, this.isActive = true});
 
   @override
   State<SalesScreen> createState() => _SalesScreenState();
@@ -26,21 +28,50 @@ class _SalesScreenState extends State<SalesScreen> {
 
   bool _isLoading = true;
   bool _isSaving = false;
+  int _loadSequence = 0;
   final TextEditingController _notesController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _selectedDate = DateTime.now();
+    RecipeService.recipeChanges.addListener(_onCatalogChanged);
+    ProductService.productChanges.addListener(_onCatalogChanged);
     _loadProducts();
   }
 
-  Future<void> _loadProducts() async {
-    setState(() => _isLoading = true);
+  @override
+  void didUpdateWidget(covariant SalesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isActive && widget.isActive) {
+      _loadProducts(showLoader: false);
+    }
+  }
+
+  @override
+  void dispose() {
+    RecipeService.recipeChanges.removeListener(_onCatalogChanged);
+    ProductService.productChanges.removeListener(_onCatalogChanged);
+    _notesController.dispose();
+    super.dispose();
+  }
+
+  void _onCatalogChanged() {
+    if (mounted) {
+      _loadProducts(showLoader: false);
+    }
+  }
+
+  Future<void> _loadProducts({bool showLoader = true}) async {
+    final seq = ++_loadSequence;
+    if (showLoader || _products.isEmpty) {
+      setState(() => _isLoading = true);
+    }
+
     final prods = await _productService.getProducts(activeOnly: true);
     final dateStr = Formatters.date(_selectedDate);
 
-    _productRecipeCache.clear();
+    final freshRecipeCache = <int, List<Map<String, dynamic>>>{};
     for (final p in prods) {
       final pid = p['id'] as int;
       _quantities.putIfAbsent(pid, () => 0);
@@ -49,12 +80,15 @@ class _SalesScreenState extends State<SalesScreen> {
         quantitySold: 1,
         saleDate: dateStr,
       );
-      _productRecipeCache[pid] = usage;
+      freshRecipeCache[pid] = usage;
     }
 
-    if (mounted) {
+    if (mounted && seq == _loadSequence) {
       setState(() {
         _products = prods;
+        _productRecipeCache
+          ..clear()
+          ..addAll(freshRecipeCache);
         _isLoading = false;
         _recomputeExpectedUsageSync();
       });
@@ -201,6 +235,11 @@ class _SalesScreenState extends State<SalesScreen> {
       appBar: AppBar(
         title: const Text('Record Daily Sales'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Reload Recipes & Prices',
+            onPressed: _loadProducts,
+          ),
           IconButton(
             icon: const Icon(Icons.history),
             tooltip: 'Sales History',

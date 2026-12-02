@@ -1055,5 +1055,100 @@ void main() {
       expect(restoredIngredient, isNotNull);
       expect(restoredIngredient!['name'], equals('Gourmet Cheese'));
     });
+
+    // -------------------------------------------------------------
+    // Test 21: Editing recipe notifies listeners and updates daily sales consumption
+    // -------------------------------------------------------------
+    test('21. Editing recipe immediately updates sales calculations and notifies mounted views', () async {
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final ingredients = await ingredientService.getIngredients();
+      final salad = ingredients.firstWhere((i) => (i['name'] as String).toLowerCase().contains('salad'));
+      final saladId = salad['id'] as int;
+
+      // Stock up salad leaves and other ingredients via purchase
+      await purchaseService.createPurchase(
+        referenceNo: 'PUR-RECIPE-SYNC-1',
+        purchaseDate: today,
+        items: [
+          for (final ing in ingredients)
+            {
+              'ingredient_id': ing['id'],
+              'package_quantity': 1000.0,
+              'package_unit': ing['measurement_unit'],
+              'total_cost': 1000.0,
+              'usable_duration_days': 7,
+            }
+        ],
+      );
+
+      // Edit Single Sausage Bun (product id 1): remove Salad Leaves completely
+      final singleRecipe = await recipeService.getRecipeForProduct(1);
+      final singleVer1 = await recipeService.getActiveRecipeVersion(singleRecipe!['id'] as int, today);
+      final singleItemsV1 = await recipeService.getRecipeItems(singleVer1!['id'] as int);
+      final singleItemsV2 = singleItemsV1
+          .where((it) => it['ingredient_id'] != saladId)
+          .map((it) => {
+                'ingredient_id': it['ingredient_id'],
+                'quantity': it['quantity'],
+                'unit': it['unit'],
+              })
+          .toList();
+
+      final initialRev = RecipeService.recipeChanges.value;
+      await recipeService.createNewRecipeVersion(
+        recipeId: singleRecipe['id'] as int,
+        items: singleItemsV2,
+        effectiveFrom: today,
+        notes: 'Removed salad leaves from Single Sausage Bun',
+      );
+      expect(RecipeService.recipeChanges.value, equals(initialRev + 1));
+
+      // Edit Omelette Burger (product id 3): change Salad Leaves from 10g to 5g
+      final burgerRecipe = await recipeService.getRecipeForProduct(3);
+      final burgerVer1 = await recipeService.getActiveRecipeVersion(burgerRecipe!['id'] as int, today);
+      final burgerItemsV1 = await recipeService.getRecipeItems(burgerVer1!['id'] as int);
+      final burgerItemsV2 = burgerItemsV1.map((it) {
+        final isSalad = it['ingredient_id'] == saladId;
+        return {
+          'ingredient_id': it['ingredient_id'],
+          'quantity': isSalad ? 5.0 : it['quantity'],
+          'unit': it['unit'],
+        };
+      }).toList();
+
+      await recipeService.createNewRecipeVersion(
+        recipeId: burgerRecipe['id'] as int,
+        items: burgerItemsV2,
+        effectiveFrom: today,
+        notes: 'Halved salad leaves on Omelette Burger',
+      );
+      expect(RecipeService.recipeChanges.value, equals(initialRev + 2));
+
+      // Verify calculateTheoreticalUsage reflects edited recipes immediately
+      final singleUsage = await recipeService.calculateTheoreticalUsage(
+        productId: 1,
+        quantitySold: 10,
+        saleDate: today,
+      );
+      expect(singleUsage.any((u) => u['ingredient_id'] == saladId), isFalse);
+
+      final burgerUsage = await recipeService.calculateTheoreticalUsage(
+        productId: 3,
+        quantitySold: 6,
+        saleDate: today,
+      );
+      final burgerSalad = burgerUsage.firstWhere((u) => u['ingredient_id'] == saladId);
+      expect(burgerSalad['total_quantity'], equals(30.0)); // 6 * 5g = 30g
+
+      // Record daily sale: 10 Single Sausage Buns + 6 Omelette Burgers -> only 30g salad consumed (not 160g!)
+      final saleId = await salesService.recordDailySales(
+        saleDate: today,
+        productQuantities: {1: 10, 3: 6},
+      );
+      final usageRows = await salesService.getIngredientUsageForSale(saleId);
+      final recordedSalad = usageRows.firstWhere((u) => u['ingredient_id'] == saladId);
+      expect(recordedSalad['theoretical_quantity'], equals(30.0));
+      expect(recordedSalad['actual_quantity'], equals(30.0));
+    });
   });
 }

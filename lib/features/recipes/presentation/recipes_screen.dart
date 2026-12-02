@@ -64,8 +64,10 @@ class _RecipesScreenState extends State<RecipesScreen> {
     final recipe = await _recipeService.getRecipeForProduct(productId);
     if (recipe == null) return;
 
+    int rowCounter = 0;
     final itemsToEdit = currentItems.map((it) {
       return {
+        'uid': rowCounter++,
         'ingredient_id': it['ingredient_id'] as int,
         'quantity': (it['quantity'] as num).toDouble(),
         'unit': it['unit'] as String,
@@ -98,15 +100,17 @@ class _RecipesScreenState extends State<RecipesScreen> {
                   children: [
                     Text('Configure Recipe: $productName', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                     const SizedBox(height: 6),
-                    const Text('Changes save as a new version. Historical sales preserve previous versions.', style: TextStyle(fontSize: 11, color: AppColors.secondaryText)),
+                    Text('Changes save as a new version. Historical sales preserve previous versions.', style: TextStyle(fontSize: 11, color: AppColors.subtext(context))),
                     const Divider(height: 20),
                     ...itemsToEdit.asMap().entries.map((entry) {
                       final idx = entry.key;
                       final it = entry.value;
+                      final rowUid = it['uid'] as int;
                       final ingId = it['ingredient_id'] as int;
                       final ing = allIngredients.firstWhere((i) => i['id'] == ingId, orElse: () => {'name': 'Item $ingId', 'measurement_unit': 'units'});
 
                       return Padding(
+                        key: ValueKey('recipe_row_$rowUid'),
                         padding: const EdgeInsets.only(bottom: 10),
                         child: Row(
                           children: [
@@ -177,6 +181,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
                           );
                           setModalState(() {
                             itemsToEdit.add({
+                              'uid': rowCounter++,
                               'ingredient_id': candidate['id'] as int,
                               'quantity': 1.0,
                               'unit': candidate['measurement_unit'] as String,
@@ -197,15 +202,21 @@ class _RecipesScreenState extends State<RecipesScreen> {
                         ),
                         child: const Text('Save as New Recipe Version', style: TextStyle(fontWeight: FontWeight.bold)),
                         onPressed: () async {
-                          if (itemsToEdit.isEmpty) return;
+                          final validItems = itemsToEdit
+                              .where((e) => (e['quantity'] as num).toDouble() > 0)
+                              .toList();
+                          if (validItems.isEmpty) return;
+
                           await _recipeService.createNewRecipeVersion(
                             recipeId: recipe['id'] as int,
-                            items: itemsToEdit,
+                            items: validItems,
                             effectiveFrom: Formatters.date(effectiveDate),
                             notes: 'Updated recipe for $productName',
                           );
-                          Navigator.pop(ctx);
-                          _loadAllRecipes();
+                          if (ctx.mounted) {
+                            Navigator.pop(ctx);
+                          }
+                          await _loadAllRecipes();
                         },
                       ),
                     ),
