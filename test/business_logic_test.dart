@@ -273,10 +273,22 @@ void main() {
     });
 
     // -------------------------------------------------------------
-    // Test 2f: Salad leaves in grams: recipe portion and kg conversion
+    // Test 2f: Salad leaves in grams (Omelette Burger only; sausage buns excluded)
     // -------------------------------------------------------------
-    test('2f. Salad leaves in grams: recipe consumes 10 grams per bun, and 1 kg converts to 1000 grams in inventory', () async {
-      final recipe = await recipeService.getRecipeForProduct(1); // Single Sausage Bun
+    test('2f. Salad leaves in grams: excluded from sausage buns, 10 grams per Omelette Burger, and 1 kg converts to 1000 grams', () async {
+      // Single Sausage Bun & Double Sausage Bun must NOT include Salad Leaves
+      for (final pid in [1, 2]) {
+        final r = await recipeService.getRecipeForProduct(pid);
+        final v = await recipeService.getActiveRecipeVersion(r!['id'] as int);
+        final items = await recipeService.getRecipeItems(v!['id'] as int);
+        expect(
+          items.any((i) => (i['ingredient_name'] as String).toLowerCase().contains('salad')),
+          isFalse,
+        );
+      }
+
+      // Omelette Burger includes 10 grams of Salad Leaves
+      final recipe = await recipeService.getRecipeForProduct(3);
       expect(recipe, isNotNull);
       final version = await recipeService.getActiveRecipeVersion(recipe!['id'] as int);
       final items = await recipeService.getRecipeItems(version!['id'] as int);

@@ -28,6 +28,7 @@ class DatabaseHelper {
     await instance._ensureTomatoSlicesConfigured(db);
     await instance._ensurePaperServiettesConfigured(db);
     await instance._ensureSaladLeavesInGrams(db);
+    await instance._ensureSausageBunsNoSaladLeaves(db);
     setDatabaseForTesting(db);
     return db;
   }
@@ -52,6 +53,7 @@ class DatabaseHelper {
     await _ensureTomatoSlicesConfigured(db);
     await _ensurePaperServiettesConfigured(db);
     await _ensureSaladLeavesInGrams(db);
+    await _ensureSausageBunsNoSaladLeaves(db);
     return db;
   }
 
@@ -74,6 +76,81 @@ class DatabaseHelper {
     }
     await _ensurePaperServiettesConfigured(db);
     await _ensureSaladLeavesInGrams(db);
+    await _ensureSausageBunsNoSaladLeaves(db);
+  }
+
+  Future<void> _ensureSausageBunsNoSaladLeaves(Database db) async {
+    try {
+      final flag = await db.query(
+        'app_settings',
+        where: 'key = ? AND value = ?',
+        whereArgs: ['sausage_bun_salad_removed', 'true'],
+      );
+      if (flag.isNotEmpty) return;
+
+      final salad = await db.query(
+        'ingredients',
+        where: 'name LIKE ?',
+        whereArgs: ['%Salad%'],
+      );
+      if (salad.isEmpty) return;
+      final saladId = salad.first['id'] as int;
+      final now = DateTime.now().toIso8601String();
+
+      final sausageProducts = await db.query(
+        'products',
+        where: 'name IN (?, ?)',
+        whereArgs: ['Single Sausage Bun', 'Double Sausage Bun'],
+      );
+
+      for (final prod in sausageProducts) {
+        final pid = prod['id'] as int;
+        final name = prod['name'] as String;
+        final recipes = await db.query(
+          'product_recipes',
+          where: 'product_id = ?',
+          whereArgs: [pid],
+        );
+        for (final rec in recipes) {
+          final rid = rec['id'] as int;
+          await db.update(
+            'product_recipes',
+            {
+              'description': name.contains('Double')
+                  ? '1 bun, 2 sausages, mayo, sauce'
+                  : '1 bun, 1 sausage, mayo, sauce',
+              'updated_at': now,
+            },
+            where: 'id = ?',
+            whereArgs: [rid],
+          );
+
+          final versions = await db.query(
+            'product_recipe_versions',
+            where: 'recipe_id = ?',
+            whereArgs: [rid],
+            orderBy: 'effective_from DESC, version_number DESC',
+            limit: 1,
+          );
+          if (versions.isNotEmpty) {
+            final vid = versions.first['id'] as int;
+            await db.delete(
+              'product_recipe_items',
+              where: 'recipe_version_id = ? AND ingredient_id = ?',
+              whereArgs: [vid, saladId],
+            );
+          }
+        }
+      }
+
+      await db.insert(
+        'app_settings',
+        {'key': 'sausage_bun_salad_removed', 'value': 'true'},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_) {
+      // Graceful fallback if schema is not initialized yet
+    }
   }
 
   Future<void> _ensureSaladLeavesInGrams(Database db) async {
@@ -890,7 +967,7 @@ class DatabaseHelper {
       'id': 1,
       'product_id': 1,
       'name': 'Standard Single Sausage Bun Recipe',
-      'description': '1 bun, 1 sausage, mayo, sauce, salad',
+      'description': '1 bun, 1 sausage, mayo, sauce',
       'is_active': 1,
       'created_at': now,
       'updated_at': now,
@@ -899,7 +976,7 @@ class DatabaseHelper {
       'id': 2,
       'product_id': 2,
       'name': 'Standard Double Sausage Bun Recipe',
-      'description': '1 bun, 2 sausages, mayo, sauce, salad',
+      'description': '1 bun, 2 sausages, mayo, sauce',
       'is_active': 1,
       'created_at': now,
       'updated_at': now,
@@ -941,19 +1018,17 @@ class DatabaseHelper {
     });
 
     // Recipe Items
-    // Single Sausage Bun: 1 sausage bun (id 1), 1 sausage (id 3), 10 ml mayo (id 5), 10 ml tomato sauce (id 6), 10 g salad leaves (id 7)
+    // Single Sausage Bun: 1 sausage bun (id 1), 1 sausage (id 3), 10 ml mayo (id 5), 10 ml tomato sauce (id 6)
     await db.insert('product_recipe_items', {'recipe_version_id': 1, 'ingredient_id': 1, 'quantity': 1.0, 'unit': 'pieces'});
     await db.insert('product_recipe_items', {'recipe_version_id': 1, 'ingredient_id': 3, 'quantity': 1.0, 'unit': 'pieces'});
     await db.insert('product_recipe_items', {'recipe_version_id': 1, 'ingredient_id': 5, 'quantity': 10.0, 'unit': 'ml'});
     await db.insert('product_recipe_items', {'recipe_version_id': 1, 'ingredient_id': 6, 'quantity': 10.0, 'unit': 'ml'});
-    await db.insert('product_recipe_items', {'recipe_version_id': 1, 'ingredient_id': 7, 'quantity': 10.0, 'unit': 'grams'});
 
-    // Double Sausage Bun: 1 sausage bun (id 1), 2 sausages (id 3), 10 ml mayo (id 5), 10 ml tomato sauce (id 6), 10 g salad leaves (id 7)
+    // Double Sausage Bun: 1 sausage bun (id 1), 2 sausages (id 3), 10 ml mayo (id 5), 10 ml tomato sauce (id 6)
     await db.insert('product_recipe_items', {'recipe_version_id': 2, 'ingredient_id': 1, 'quantity': 1.0, 'unit': 'pieces'});
     await db.insert('product_recipe_items', {'recipe_version_id': 2, 'ingredient_id': 3, 'quantity': 2.0, 'unit': 'pieces'});
     await db.insert('product_recipe_items', {'recipe_version_id': 2, 'ingredient_id': 5, 'quantity': 10.0, 'unit': 'ml'});
     await db.insert('product_recipe_items', {'recipe_version_id': 2, 'ingredient_id': 6, 'quantity': 10.0, 'unit': 'ml'});
-    await db.insert('product_recipe_items', {'recipe_version_id': 2, 'ingredient_id': 7, 'quantity': 10.0, 'unit': 'grams'});
 
     // Omelette Burger: 1 burger bun (id 2), 1 egg (id 4), 10 ml mayo (id 5), 10 g salad leaves (id 7), 20 g tomatoes (id 10)
     await db.insert('product_recipe_items', {'recipe_version_id': 3, 'ingredient_id': 2, 'quantity': 1.0, 'unit': 'pieces'});
