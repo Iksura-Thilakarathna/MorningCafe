@@ -95,13 +95,15 @@ class _WastageScreenState extends State<WastageScreen> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Stock Wastage & Losses'),
         bottom: TabBar(
           controller: _tabController,
-          labelColor: AppColors.primary,
-          indicatorColor: AppColors.primary,
+          labelColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+          unselectedLabelColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+          indicatorColor: isDark ? AppColors.highlightYellow : AppColors.primary,
           tabs: const [
             Tab(text: 'Record Wastage'),
             Tab(text: 'Wastage History'),

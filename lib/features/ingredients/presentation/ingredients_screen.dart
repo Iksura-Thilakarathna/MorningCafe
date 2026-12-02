@@ -237,6 +237,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Ingredients & Supplies'),
@@ -256,7 +257,6 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                 final storage = ing['default_storage_info'] ?? 'General storage';
                 final days = ing['default_usable_days'];
 
-                final isDark = Theme.of(context).brightness == Brightness.dark;
                 return Card(
                   child: ListTile(
                     title: Row(
@@ -278,19 +278,48 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                       children: [
                         const SizedBox(height: 2),
                         Text('Min Alert: $minStock $unit • Shelf: ${days != null ? "$days days" : "Standard"}', style: const TextStyle(fontSize: 11)),
-                        Text('Storage: $storage', style: const TextStyle(fontSize: 10, color: AppColors.secondaryText)),
-                        const SizedBox(height: 6),
+                        Text(
+                          'Storage: $storage',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
                         Row(
                           children: [
-                            TextButton.icon(
-                              icon: const Icon(Icons.edit, size: 14),
-                              label: const Text('Edit', style: TextStyle(fontSize: 12)),
-                              onPressed: () => _showAddEditIngredientModal(ing),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                icon: const Icon(Icons.edit, size: 14),
+                                label: const Text('Edit', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+                                  backgroundColor: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                                  side: BorderSide(
+                                    color: isDark ? AppColors.highlightYellow.withValues(alpha: 0.65) : AppColors.primary.withValues(alpha: 0.5),
+                                    width: 1.2,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                ),
+                                onPressed: () => _showAddEditIngredientModal(ing),
+                              ),
                             ),
-                            TextButton.icon(
-                              icon: const Icon(Icons.sync_alt, size: 14),
-                              label: const Text('Conversions', style: TextStyle(fontSize: 12)),
-                              onPressed: () => _showUnitConversionsModal(id, name, unit),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                icon: const Icon(Icons.sync_alt, size: 14),
+                                label: const Text('Conversions', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: isDark ? AppColors.highlightOrange : AppColors.primary,
+                                  backgroundColor: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                                  side: BorderSide(
+                                    color: isDark ? AppColors.highlightOrange.withValues(alpha: 0.65) : AppColors.primary.withValues(alpha: 0.5),
+                                    width: 1.2,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                ),
+                                onPressed: () => _showUnitConversionsModal(id, name, unit),
+                              ),
                             ),
                           ],
                         ),
@@ -301,9 +330,10 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
               },
             ),
       floatingActionButton: FloatingActionButton(
-        backgroundColor: AppColors.primary,
+        backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+        foregroundColor: isDark ? const Color(0xFF160E0A) : Colors.white,
         onPressed: () => _showAddEditIngredientModal(),
-        child: const Icon(Icons.add, color: Colors.white),
+        child: const Icon(Icons.add),
       ),
     );
   }

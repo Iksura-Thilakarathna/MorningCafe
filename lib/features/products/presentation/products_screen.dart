@@ -166,6 +166,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Products & Selling Prices'),
@@ -186,43 +187,108 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
                 return Card(
                   child: ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                     title: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                            if (!isActive)
-                              Container(
-                                margin: const EdgeInsets.only(left: 6),
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(4)),
-                                child: const Text('Inactive', style: TextStyle(fontSize: 10, color: Colors.black54)),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  name,
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 15,
+                                    color: isDark ? AppColors.textDark : AppColors.darkText,
+                                  ),
+                                ),
                               ),
-                          ],
+                              if (!isActive)
+                                Container(
+                                  margin: const EdgeInsets.only(left: 6),
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: isDark ? AppColors.borderDark : Colors.grey.shade300,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    'Inactive',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      color: isDark ? AppColors.secondaryTextDark : Colors.black54,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
-                        Text(Formatters.currency(price), style: const TextStyle(fontWeight: FontWeight.bold, color: AppColors.primary, fontSize: 15)),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: (isDark ? AppColors.highlightYellow : AppColors.primary).withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            Formatters.currency(price),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              color: isDark ? AppColors.highlightYellow : AppColors.primary,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                     subtitle: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (desc.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(desc, style: const TextStyle(fontSize: 11, color: AppColors.secondaryText)),
+                          const SizedBox(height: 6),
+                          Text(
+                            desc,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                            ),
+                          ),
                         ],
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 12),
                         Row(
                           children: [
-                            TextButton.icon(
-                              icon: const Icon(Icons.edit, size: 14),
-                              label: const Text('Edit', style: TextStyle(fontSize: 12)),
-                              onPressed: () => _showAddEditProductModal(p),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                icon: const Icon(Icons.edit, size: 15),
+                                label: const Text('Edit', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+                                  backgroundColor: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                                  side: BorderSide(
+                                    color: isDark ? AppColors.highlightYellow.withValues(alpha: 0.65) : AppColors.primary.withValues(alpha: 0.5),
+                                    width: 1.2,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                ),
+                                onPressed: () => _showAddEditProductModal(p),
+                              ),
                             ),
-                            TextButton.icon(
-                              icon: const Icon(Icons.history, size: 14),
-                              label: const Text('History', style: TextStyle(fontSize: 12)),
-                              onPressed: () => _showPriceHistory(id, name),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                icon: const Icon(Icons.history, size: 15),
+                                label: const Text('History', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: isDark ? AppColors.highlightOrange : AppColors.primary,
+                                  backgroundColor: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                                  side: BorderSide(
+                                    color: isDark ? AppColors.highlightOrange.withValues(alpha: 0.65) : AppColors.primary.withValues(alpha: 0.5),
+                                    width: 1.2,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                ),
+                                onPressed: () => _showPriceHistory(id, name),
+                              ),
                             ),
                           ],
                         ),
@@ -233,9 +299,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
               },
             ),
       floatingActionButton: FloatingActionButton(
-        backgroundColor: AppColors.primary,
+        backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+        foregroundColor: isDark ? const Color(0xFF160E0A) : Colors.white,
         onPressed: () => _showAddEditProductModal(),
-        child: const Icon(Icons.add, color: Colors.white),
+        child: const Icon(Icons.add),
       ),
     );
   }

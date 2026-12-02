@@ -172,13 +172,15 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Purchases & Inventory Inflow'),
         bottom: TabBar(
           controller: _tabController,
-          labelColor: AppColors.primary,
-          indicatorColor: AppColors.primary,
+          labelColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+          unselectedLabelColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+          indicatorColor: isDark ? AppColors.highlightYellow : AppColors.primary,
           tabs: const [
             Tab(text: 'New Purchase'),
             Tab(text: 'Purchase History'),
@@ -351,7 +353,11 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: Text(
                           'Yields ${Formatters.number(stockYield)} $baseUnit in stock ($multiplier $baseUnit per $currentPkgUnit)',
-                          style: const TextStyle(fontSize: 11, color: AppColors.primary, fontWeight: FontWeight.w600),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
@@ -547,7 +553,11 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
               const Text('Total Purchase Amount:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
               Text(
                 Formatters.currency(total),
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.primary),
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary,
+                ),
               ),
             ],
           ),

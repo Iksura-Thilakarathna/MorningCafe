@@ -145,17 +145,17 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Card(
-                    color: AppColors.infoBackground,
+                    color: Theme.of(context).brightness == Brightness.dark ? AppColors.darkInfoBackground : AppColors.infoBackground,
                     child: Padding(
                       padding: const EdgeInsets.all(12),
                       child: Row(
-                        children: const [
-                          Icon(Icons.info_outline, color: AppColors.primary, size: 20),
-                          SizedBox(width: 8),
+                        children: [
+                          Icon(Icons.info_outline, color: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary, size: 20),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'Opening stock establishes your initial inventory valuation. It is not counted as a new purchase or weekly expense.',
-                              style: TextStyle(fontSize: 11, color: AppColors.primaryDark),
+                              style: TextStyle(fontSize: 11, color: Theme.of(context).brightness == Brightness.dark ? AppColors.textDark : AppColors.primaryDark),
                             ),
                           ),
                         ],

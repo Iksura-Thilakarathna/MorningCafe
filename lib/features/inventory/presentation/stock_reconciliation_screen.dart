@@ -141,17 +141,17 @@ class _StockReconciliationScreenState extends State<StockReconciliationScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Card(
-                    color: AppColors.surfaceWarm,
+                    color: Theme.of(context).brightness == Brightness.dark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
                     child: Padding(
                       padding: const EdgeInsets.all(12),
                       child: Row(
-                        children: const [
-                          Icon(Icons.inventory_2_outlined, color: AppColors.primary, size: 20),
-                          SizedBox(width: 8),
+                        children: [
+                          Icon(Icons.inventory_2_outlined, color: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary, size: 20),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'Enter your actual physical count. The system will calculate variances and adjust inventory batches.',
-                              style: TextStyle(fontSize: 11, color: AppColors.secondaryText),
+                              style: TextStyle(fontSize: 11, color: Theme.of(context).brightness == Brightness.dark ? AppColors.secondaryTextDark : AppColors.secondaryText),
                             ),
                           ),
                         ],

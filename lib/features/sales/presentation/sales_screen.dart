@@ -501,7 +501,11 @@ class _SalesScreenState extends State<SalesScreen> {
                               subtitle: Text('COGS: ${Formatters.currency(cogs)} • Gross: ${Formatters.currency(gross)}'),
                               trailing: Text(
                                 Formatters.currency(rev),
-                                style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.primary, fontSize: 14),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary,
+                                  fontSize: 14,
+                                ),
                               ),
                             );
                           },

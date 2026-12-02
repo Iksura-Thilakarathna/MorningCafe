@@ -239,7 +239,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               child: ChoiceChip(
                 label: Text(f, style: TextStyle(fontSize: 12, fontWeight: sel ? FontWeight.bold : FontWeight.normal)),
                 selected: sel,
-                selectedColor: AppColors.primary.withValues(alpha: 0.15),
+                selectedColor: (Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary).withValues(alpha: 0.22),
                 onSelected: (v) {
                   if (v) _applyFilter(f);
                 },

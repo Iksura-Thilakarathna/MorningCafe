@@ -279,11 +279,11 @@ class _RecipesScreenState extends State<RecipesScreen> {
                         ),
                         if (ver != null) ...[
                           const SizedBox(height: 2),
-                          Text('Effective From: ${ver['effective_from']}', style: const TextStyle(fontSize: 11, color: AppColors.secondaryText)),
+                          Text('Effective From: ${ver['effective_from']}', style: TextStyle(fontSize: 11, color: AppColors.subtext(context))),
                         ],
                         const Divider(height: 20),
                         if (items.isEmpty)
-                          const Text('No ingredients configured.', style: TextStyle(fontSize: 12, color: AppColors.secondaryText))
+                          Text('No ingredients configured.', style: TextStyle(fontSize: 12, color: AppColors.subtext(context)))
                         else
                           ...items.map((it) {
                             return Padding(
@@ -300,12 +300,23 @@ class _RecipesScreenState extends State<RecipesScreen> {
                               ),
                             );
                           }),
-                        const SizedBox(height: 10),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton.icon(
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
                             icon: const Icon(Icons.edit, size: 15),
-                            label: const Text('Edit Recipe Formulation'),
+                            label: const Text('Edit Recipe Formulation', style: TextStyle(fontWeight: FontWeight.w700)),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary,
+                              backgroundColor: Theme.of(context).brightness == Brightness.dark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                              side: BorderSide(
+                                color: Theme.of(context).brightness == Brightness.dark
+                                    ? AppColors.highlightYellow.withValues(alpha: 0.65)
+                                    : AppColors.primary.withValues(alpha: 0.5),
+                                width: 1.2,
+                              ),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            ),
                             onPressed: () => _showEditRecipeDialog(pid, name),
                           ),
                         ),
