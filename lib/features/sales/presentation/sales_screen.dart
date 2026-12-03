@@ -29,6 +29,9 @@ class _SalesScreenState extends State<SalesScreen> {
   bool _isLoading = true;
   bool _isSaving = false;
   int _loadSequence = 0;
+  int? _editingSaleId;
+  bool _isLockedExistingSale = false;
+  bool _isCancelledSale = false;
   final TextEditingController _notesController = TextEditingController();
 
   @override
@@ -37,14 +40,15 @@ class _SalesScreenState extends State<SalesScreen> {
     _selectedDate = DateTime.now();
     RecipeService.recipeChanges.addListener(_onCatalogChanged);
     ProductService.productChanges.addListener(_onCatalogChanged);
-    _loadProducts();
+    _loadProducts(loadSavedForDate: true);
   }
 
   @override
   void didUpdateWidget(covariant SalesScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.isActive && widget.isActive) {
-      _loadProducts(showLoader: false);
+      final hasUnsavedInput = _quantities.values.any((q) => q > 0) || _notesController.text.isNotEmpty;
+      _loadProducts(showLoader: false, loadSavedForDate: !hasUnsavedInput);
     }
   }
 
@@ -58,11 +62,21 @@ class _SalesScreenState extends State<SalesScreen> {
 
   void _onCatalogChanged() {
     if (mounted) {
-      _loadProducts(showLoader: false);
+      _loadProducts(showLoader: false, loadSavedForDate: false);
     }
   }
 
-  Future<void> _loadProducts({bool showLoader = true}) async {
+  String _relativeDateTag(String dateStr) {
+    final now = DateTime.now();
+    if (dateStr == Formatters.date(now)) return 'Today';
+    if (dateStr == Formatters.date(now.subtract(const Duration(days: 1)))) return 'Yesterday';
+    return Formatters.displayDate(dateStr);
+  }
+
+  Future<void> _loadProducts({
+    bool showLoader = true,
+    bool loadSavedForDate = false,
+  }) async {
     final seq = ++_loadSequence;
     if (showLoader || _products.isEmpty) {
       setState(() => _isLoading = true);
@@ -74,7 +88,6 @@ class _SalesScreenState extends State<SalesScreen> {
     final freshRecipeCache = <int, List<Map<String, dynamic>>>{};
     for (final p in prods) {
       final pid = p['id'] as int;
-      _quantities.putIfAbsent(pid, () => 0);
       final usage = await _recipeService.calculateTheoreticalUsage(
         productId: pid,
         quantitySold: 1,
@@ -83,12 +96,50 @@ class _SalesScreenState extends State<SalesScreen> {
       freshRecipeCache[pid] = usage;
     }
 
+    Map<String, dynamic>? existingSale;
+    List<Map<String, dynamic>> existingItems = [];
+    if (loadSavedForDate) {
+      existingSale = await _salesService.getDailySaleByDate(dateStr);
+      if (existingSale != null) {
+        existingItems = await _salesService.getDailySaleItems(existingSale['id'] as int);
+      }
+    }
+
     if (mounted && seq == _loadSequence) {
       setState(() {
         _products = prods;
         _productRecipeCache
           ..clear()
           ..addAll(freshRecipeCache);
+
+        if (loadSavedForDate) {
+          _quantities.clear();
+          for (final p in prods) {
+            _quantities[p['id'] as int] = 0;
+          }
+          _customActualUsage.clear();
+
+          if (existingSale != null) {
+            _editingSaleId = existingSale['id'] as int;
+            final notes = (existingSale['notes'] as String?) ?? '';
+            _isCancelledSale = notes.startsWith('CANCELLED:');
+            _isLockedExistingSale = _isCancelledSale || !SalesService.isEditableSaleDate(dateStr);
+            _notesController.text = notes;
+            for (final item in existingItems) {
+              _quantities[item['product_id'] as int] = (item['quantity_sold'] as num).toInt();
+            }
+          } else {
+            _editingSaleId = null;
+            _isCancelledSale = false;
+            _isLockedExistingSale = false;
+            _notesController.clear();
+          }
+        } else {
+          for (final p in prods) {
+            _quantities.putIfAbsent(p['id'] as int, () => 0);
+          }
+        }
+
         _isLoading = false;
         _recomputeExpectedUsageSync();
       });
@@ -143,6 +194,13 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   Future<void> _saveDailySales() async {
+    if (_isLockedExistingSale) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Only today and yesterday sales can be edited.')),
+      );
+      return;
+    }
+
     final hasItems = _quantities.values.any((q) => q > 0);
     if (!hasItems) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -151,6 +209,7 @@ class _SalesScreenState extends State<SalesScreen> {
       return;
     }
 
+    final isEditing = _editingSaleId != null;
     final dateStr = Formatters.date(_selectedDate);
     final totalRevenue = _computeTotalRevenue();
 
@@ -160,9 +219,11 @@ class _SalesScreenState extends State<SalesScreen> {
       builder: (ctx) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         return AlertDialog(
-          title: const Text('Confirm Daily Sales'),
+          title: Text(isEditing ? 'Confirm Sales Update' : 'Confirm Daily Sales'),
           content: Text(
-            'Record daily sales for $dateStr?\n\nTotal Revenue: ${Formatters.currency(totalRevenue)}\nIngredients will be deducted via FIFO.',
+            isEditing
+                ? 'Update recorded sales for $dateStr?\n\nNew Total Revenue: ${Formatters.currency(totalRevenue)}\nPrevious stock deductions will be reversed and re-applied via FIFO.'
+                : 'Record daily sales for $dateStr?\n\nTotal Revenue: ${Formatters.currency(totalRevenue)}\nIngredients will be deducted via FIFO.',
           ),
           actions: [
             OutlinedButton(
@@ -182,7 +243,10 @@ class _SalesScreenState extends State<SalesScreen> {
                 elevation: isDark ? 2 : 0,
                 padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
               ),
-              child: const Text('Confirm & Save', style: TextStyle(fontWeight: FontWeight.bold)),
+              child: Text(
+                isEditing ? 'Confirm & Update' : 'Confirm & Save',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
             ),
           ],
         );
@@ -193,29 +257,36 @@ class _SalesScreenState extends State<SalesScreen> {
 
     setState(() => _isSaving = true);
     try {
-      await _salesService.recordDailySales(
-        saleDate: dateStr,
-        productQuantities: _quantities,
-        customActualUsage: _customActualUsage.isNotEmpty ? _customActualUsage : null,
-        notes: _notesController.text,
-      );
+      if (isEditing) {
+        await _salesService.updateDailySales(
+          saleId: _editingSaleId!,
+          productQuantities: _quantities,
+          customActualUsage: _customActualUsage.isNotEmpty ? _customActualUsage : null,
+          notes: _notesController.text,
+          onlyTodayOrYesterday: true,
+        );
+      } else {
+        await _salesService.recordDailySales(
+          saleDate: dateStr,
+          productQuantities: _quantities,
+          customActualUsage: _customActualUsage.isNotEmpty ? _customActualUsage : null,
+          notes: _notesController.text,
+        );
+      }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Daily sales for $dateStr saved successfully!'),
+            content: Text(
+              isEditing
+                  ? 'Daily sales for $dateStr updated successfully!'
+                  : 'Daily sales for $dateStr saved successfully!',
+            ),
             backgroundColor: AppColors.success,
           ),
         );
-        setState(() {
-          for (final key in _quantities.keys) {
-            _quantities[key] = 0;
-          }
-          _customActualUsage.clear();
-          _expectedUsageList.clear();
-          _notesController.clear();
-          _isSaving = false;
-        });
+        setState(() => _isSaving = false);
+        await _loadProducts(showLoader: false, loadSavedForDate: true);
       }
     } catch (e) {
       if (mounted) {
@@ -230,15 +301,16 @@ class _SalesScreenState extends State<SalesScreen> {
   @override
   Widget build(BuildContext context) {
     final totalRevenue = _computeTotalRevenue();
+    final isEditing = _editingSaleId != null && !_isLockedExistingSale;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Record Daily Sales'),
+        title: Text(isEditing ? 'Edit Daily Sales' : 'Record Daily Sales'),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: 'Reload Recipes & Prices',
-            onPressed: _loadProducts,
+            tooltip: 'Reload Recipes & Saved Sales',
+            onPressed: () => _loadProducts(loadSavedForDate: true),
           ),
           IconButton(
             icon: const Icon(Icons.history),
@@ -255,6 +327,7 @@ class _SalesScreenState extends State<SalesScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _buildDateSelector(),
+                  _buildEditStatusBanner(),
                   const SizedBox(height: 16),
                   _buildProductQuantitiesCard(),
                   const SizedBox(height: 16),
@@ -262,6 +335,7 @@ class _SalesScreenState extends State<SalesScreen> {
                   const SizedBox(height: 16),
                   TextField(
                     controller: _notesController,
+                    readOnly: _isLockedExistingSale,
                     decoration: const InputDecoration(
                       labelText: 'Daily Notes (Optional)',
                       hintText: 'e.g. Rainy day, special morning discount applied',
@@ -278,13 +352,15 @@ class _SalesScreenState extends State<SalesScreen> {
 
   Widget _buildDateSelector() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final dateStr = Formatters.date(_selectedDate);
+    final relTag = _relativeDateTag(dateStr);
     return Card(
       child: ListTile(
         leading: Icon(Icons.calendar_month, color: isDark ? AppColors.highlightYellow : AppColors.primary),
         title: Text('Sale Date', style: TextStyle(fontSize: 12, color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText)),
         subtitle: Text(
-          Formatters.displayDate(Formatters.date(_selectedDate)),
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: isDark ? AppColors.textDark : AppColors.darkText),
+          relTag == Formatters.displayDate(dateStr) ? relTag : '$relTag (${Formatters.displayDate(dateStr)})',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: isDark ? AppColors.textDark : AppColors.darkText),
         ),
         trailing: OutlinedButton(
           style: OutlinedButton.styleFrom(
@@ -301,9 +377,89 @@ class _SalesScreenState extends State<SalesScreen> {
             );
             if (picked != null) {
               setState(() => _selectedDate = picked);
-              _loadProducts();
+              _loadProducts(loadSavedForDate: true);
             }
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEditStatusBanner() {
+    if (_editingSaleId == null) return const SizedBox.shrink();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final dateStr = Formatters.date(_selectedDate);
+    final relTag = _relativeDateTag(dateStr);
+
+    if (_isLockedExistingSale) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: Card(
+          color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+          child: ListTile(
+            dense: true,
+            leading: Icon(
+              _isCancelledSale ? Icons.cancel_outlined : Icons.lock_outline,
+              color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+            ),
+            title: Text(
+              _isCancelledSale ? 'Cancelled Sale Record' : 'Historical Sale (Locked)',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                color: isDark ? AppColors.textDark : AppColors.darkText,
+              ),
+            ),
+            subtitle: Text(
+              _isCancelledSale
+                  ? 'This daily sale was cancelled and cannot be edited.'
+                  : 'Only today and yesterday sales can be edited.',
+              style: TextStyle(
+                fontSize: 11,
+                color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Card(
+        color: isDark ? AppColors.darkWarningBackground : AppColors.warningBackground,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: isDark ? AppColors.highlightYellow : AppColors.warning, width: 1.2),
+        ),
+        child: ListTile(
+          dense: true,
+          leading: Icon(Icons.edit_note, color: isDark ? AppColors.highlightYellow : AppColors.warning),
+          title: Text(
+            'Editing Recorded Sale ($relTag)',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 13,
+              color: isDark ? AppColors.highlightYellow : AppColors.darkText,
+            ),
+          ),
+          subtitle: Text(
+            'Adjust quantities below and tap Update Daily Sales.',
+            style: TextStyle(
+              fontSize: 11,
+              color: isDark ? AppColors.textDark : AppColors.secondaryText,
+            ),
+          ),
+          trailing: TextButton(
+            onPressed: () => _loadProducts(showLoader: false, loadSavedForDate: true),
+            child: Text(
+              'Reset',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: isDark ? AppColors.highlightYellow : AppColors.primary,
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -348,7 +504,7 @@ class _SalesScreenState extends State<SalesScreen> {
                       children: [
                         IconButton(
                           icon: Icon(Icons.remove_circle_outline, color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
-                          onPressed: () => _updateQuantity(pid, -1),
+                          onPressed: _isLockedExistingSale ? null : () => _updateQuantity(pid, -1),
                         ),
                         Container(
                           width: 44,
@@ -357,7 +513,7 @@ class _SalesScreenState extends State<SalesScreen> {
                         ),
                         IconButton(
                           icon: Icon(Icons.add_circle, color: isDark ? AppColors.highlightYellow : AppColors.primary),
-                          onPressed: () => _updateQuantity(pid, 1),
+                          onPressed: _isLockedExistingSale ? null : () => _updateQuantity(pid, 1),
                         ),
                       ],
                     ),
@@ -422,6 +578,7 @@ class _SalesScreenState extends State<SalesScreen> {
 
   Widget _buildSaveButton(double totalRevenue) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isEditing = _editingSaleId != null && !_isLockedExistingSale;
     return Column(
       children: [
         Row(
@@ -443,14 +600,19 @@ class _SalesScreenState extends State<SalesScreen> {
           width: double.infinity,
           height: 48,
           child: ElevatedButton(
-            onPressed: _isSaving ? null : _saveDailySales,
+            onPressed: (_isSaving || _isLockedExistingSale) ? null : _saveDailySales,
             style: ElevatedButton.styleFrom(
               backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
               foregroundColor: isDark ? const Color(0xFF160E0A) : Colors.white,
             ),
             child: _isSaving
                 ? CircularProgressIndicator(color: isDark ? const Color(0xFF160E0A) : Colors.white)
-                : const Text('Save Daily Sales', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                : Text(
+                    _isLockedExistingSale
+                        ? 'Editing Locked (Today & Yesterday Only)'
+                        : (isEditing ? 'Update Daily Sales' : 'Save Daily Sales'),
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
           ),
         ),
       ],
@@ -466,6 +628,7 @@ class _SalesScreenState extends State<SalesScreen> {
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
         return DraggableScrollableSheet(
           initialChildSize: 0.7,
           minChildSize: 0.4,
@@ -484,6 +647,13 @@ class _SalesScreenState extends State<SalesScreen> {
                   padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   child: Text('Recorded Daily Sales History', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                 ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Sales from today and yesterday can be edited',
+                    style: TextStyle(fontSize: 11, color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+                  ),
+                ),
                 Expanded(
                   child: history.isEmpty
                       ? const Center(child: Text('No daily sales records found.'))
@@ -493,20 +663,77 @@ class _SalesScreenState extends State<SalesScreen> {
                           separatorBuilder: (_, __) => const Divider(height: 1),
                           itemBuilder: (_, idx) {
                             final row = history[idx];
+                            final saleDate = row['sale_date'] as String;
+                            final notes = (row['notes'] as String?) ?? '';
+                            final isCancelled = notes.startsWith('CANCELLED:');
+                            final canEdit = !isCancelled && SalesService.isEditableSaleDate(saleDate);
+                            final relTag = _relativeDateTag(saleDate);
                             final rev = (row['total_revenue'] as num).toDouble();
                             final cogs = (row['total_cogs'] as num).toDouble();
                             final gross = rev - cogs;
+
                             return ListTile(
-                              title: Text(Formatters.displayDate(row['sale_date']), style: const TextStyle(fontWeight: FontWeight.bold)),
-                              subtitle: Text('COGS: ${Formatters.currency(cogs)} • Gross: ${Formatters.currency(gross)}'),
-                              trailing: Text(
-                                Formatters.currency(rev),
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary,
-                                  fontSize: 14,
-                                ),
+                              title: Row(
+                                children: [
+                                  Text(
+                                    Formatters.displayDate(saleDate),
+                                    style: const TextStyle(fontWeight: FontWeight.bold),
+                                  ),
+                                  if (relTag != Formatters.displayDate(saleDate)) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: (isDark ? AppColors.highlightYellow : AppColors.primary).withValues(alpha: 0.16),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        relTag,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: isDark ? AppColors.highlightYellow : AppColors.primary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
+                              subtitle: Text(
+                                '${Formatters.currency(rev)} • COGS: ${Formatters.currency(cogs)} • Gross: ${Formatters.currency(gross)}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                              trailing: canEdit
+                                  ? OutlinedButton.icon(
+                                      icon: const Icon(Icons.edit, size: 14),
+                                      label: const Text('Edit', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+                                        backgroundColor: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                                        side: BorderSide(
+                                          color: isDark
+                                              ? AppColors.highlightYellow.withValues(alpha: 0.7)
+                                              : AppColors.primary.withValues(alpha: 0.5),
+                                        ),
+                                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      ),
+                                      onPressed: () {
+                                        Navigator.pop(ctx);
+                                        final parsed = DateTime.tryParse(saleDate);
+                                        if (parsed != null) {
+                                          setState(() => _selectedDate = parsed);
+                                          _loadProducts(loadSavedForDate: true);
+                                        }
+                                      },
+                                    )
+                                  : Text(
+                                      isCancelled ? 'Cancelled' : 'Locked',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                                      ),
+                                    ),
                             );
                           },
                         ),
