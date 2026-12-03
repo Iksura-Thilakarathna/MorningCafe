@@ -1239,5 +1239,81 @@ void main() {
       expect(summary['closing_inventory_value'], equals(1732.0));
       expect(await inventoryService.getTotalInventoryValuation(), equals(1732.0));
     });
+
+    // -------------------------------------------------------------
+    // Test 23: Repeated edits on today & yesterday sales + lock on older dates
+    // -------------------------------------------------------------
+    test('23. Today & yesterday sales can be edited multiple times without stock drift; older dates are blocked', () async {
+      final now = DateTime.now();
+      final today = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final yestDt = now.subtract(const Duration(days: 1));
+      final yesterday = '${yestDt.year.toString().padLeft(4, '0')}-${yestDt.month.toString().padLeft(2, '0')}-${yestDt.day.toString().padLeft(2, '0')}';
+      final twoDaysDt = now.subtract(const Duration(days: 2));
+      final twoDaysAgo = '${twoDaysDt.year.toString().padLeft(4, '0')}-${twoDaysDt.month.toString().padLeft(2, '0')}-${twoDaysDt.day.toString().padLeft(2, '0')}';
+
+      expect(SalesService.isEditableSaleDate(today, referenceDate: now), isTrue);
+      expect(SalesService.isEditableSaleDate(yesterday, referenceDate: now), isTrue);
+      expect(SalesService.isEditableSaleDate(twoDaysAgo, referenceDate: now), isFalse);
+
+      final ingredients = await ingredientService.getIngredients();
+      final sausageId = ingredients.firstWhere((i) => i['name'] == 'Sausages')['id'] as int;
+      await inventoryService.recordOpeningStock(
+        ingredientId: sausageId,
+        quantity: 100.0,
+        unitCost: 25.0,
+        date: twoDaysAgo,
+      );
+
+      // Record sale for today (10 single sausage buns -> 10 sausages consumed -> 90 remaining)
+      final todaySaleId = await salesService.recordDailySales(
+        saleDate: today,
+        productQuantities: {1: 10},
+      );
+      expect(await inventoryService.getUsableStock(sausageId, today), equals(90.0));
+
+      // Edit 1: change to 15 -> 85 sausages remaining
+      await salesService.updateDailySales(
+        saleId: todaySaleId,
+        productQuantities: {1: 15},
+        onlyTodayOrYesterday: true,
+      );
+      expect(await inventoryService.getUsableStock(sausageId, today), equals(85.0));
+
+      // Edit 2 (repeated edit!): change to 12 -> 88 sausages remaining (must NOT double-restore prior edits)
+      await salesService.updateDailySales(
+        saleId: todaySaleId,
+        productQuantities: {1: 12},
+        onlyTodayOrYesterday: true,
+      );
+      expect(await inventoryService.getUsableStock(sausageId, today), equals(88.0));
+      final updatedToday = await salesService.getDailySaleByDate(today);
+      expect(updatedToday!['total_revenue'], equals(12 * 120.0));
+
+      // Record & edit yesterday's sale -> 88 - 8 = 80 remaining
+      final yestSaleId = await salesService.recordDailySales(
+        saleDate: yesterday,
+        productQuantities: {1: 5},
+      );
+      await salesService.updateDailySales(
+        saleId: yestSaleId,
+        productQuantities: {1: 8},
+        onlyTodayOrYesterday: true,
+      );
+      expect(await inventoryService.getUsableStock(sausageId, today), equals(80.0));
+
+      // Older sale (2 days ago) must be blocked when onlyTodayOrYesterday is true
+      final oldSaleId = await salesService.recordDailySales(
+        saleDate: twoDaysAgo,
+        productQuantities: {1: 2},
+      );
+      expect(
+        () async => await salesService.updateDailySales(
+          saleId: oldSaleId,
+          productQuantities: {1: 4},
+          onlyTodayOrYesterday: true,
+        ),
+        throwsA(isA<StateError>()),
+      );
+    });
   });
 }

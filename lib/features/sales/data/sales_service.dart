@@ -1,10 +1,19 @@
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/audit_service.dart';
+import '../../../core/utils/formatters.dart';
 import '../../inventory/data/inventory_service.dart';
 import '../../products/data/product_service.dart';
 import '../../recipes/data/recipe_service.dart';
 
 class SalesService {
+  /// Returns true only when [saleDate] matches Today or Yesterday in local time.
+  static bool isEditableSaleDate(String saleDate, {DateTime? referenceDate}) {
+    final now = referenceDate ?? DateTime.now();
+    final todayStr = Formatters.date(now);
+    final yesterdayStr = Formatters.date(now.subtract(const Duration(days: 1)));
+    return saleDate == todayStr || saleDate == yesterdayStr;
+  }
+
   final DatabaseHelper _dbHelper;
   final ProductService _productService;
   final RecipeService _recipeService;
@@ -201,12 +210,14 @@ class SalesService {
     required Map<int, int> productQuantities,
     Map<int, double>? customActualUsage,
     String? notes,
+    bool onlyTodayOrYesterday = false,
   }) async {
     await updateDailySales(
       saleId: saleId,
       productQuantities: productQuantities,
       customActualUsage: customActualUsage,
       notes: notes,
+      onlyTodayOrYesterday: onlyTodayOrYesterday,
     );
   }
 
@@ -216,12 +227,16 @@ class SalesService {
     required Map<int, int> productQuantities,
     Map<int, double>? customActualUsage,
     String? notes,
+    bool onlyTodayOrYesterday = false,
   }) async {
     final db = await _dbHelper.database;
     final sale = await getDailySaleById(saleId);
     if (sale == null) throw StateError('Sale record not found');
 
     final saleDate = sale['sale_date'] as String;
+    if (onlyTodayOrYesterday && !isEditableSaleDate(saleDate)) {
+      throw StateError('Only today and yesterday sales can be edited');
+    }
     final prep = await _prepareSaleData(saleDate, productQuantities);
     final now = DateTime.now().toIso8601String();
 
@@ -412,6 +427,18 @@ class SalesService {
   Future<Map<String, dynamic>?> getDailySaleById(int id) async {
     final db = await _dbHelper.database;
     final res = await db.query('daily_sales', where: 'id = ?', whereArgs: [id]);
+    return res.isNotEmpty ? res.first : null;
+  }
+
+  Future<Map<String, dynamic>?> getDailySaleByDate(String saleDate) async {
+    final db = await _dbHelper.database;
+    final res = await db.query(
+      'daily_sales',
+      where: 'sale_date = ?',
+      whereArgs: [saleDate],
+      orderBy: 'id DESC',
+      limit: 1,
+    );
     return res.isNotEmpty ? res.first : null;
   }
 

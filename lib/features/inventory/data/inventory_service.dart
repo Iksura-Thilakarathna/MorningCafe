@@ -169,29 +169,44 @@ class InventoryService {
     };
   }
 
-  /// Reverses all stock movements for a given reference (e.g. edited sale or edited purchase)
+  /// Reverses all net un-reversed stock movements for a given reference (e.g. edited sale or cancelled purchase)
   Future<void> reverseMovementsForReference({
     required Transaction txn,
     required String referenceType,
     required int referenceId,
     required String reversalReason,
   }) async {
-    final movements = await txn.query(
-      'stock_movements',
-      where: "reference_type = ? AND reference_id = ? AND movement_type != 'correction'",
-      whereArgs: [referenceType, referenceId],
-    );
+    // Group across all movements (including prior corrections) so repeated edits never double-reverse
+    final grouped = await txn.rawQuery('''
+      SELECT 
+        ingredient_id,
+        batch_id,
+        unit_cost,
+        MAX(CASE WHEN movement_type != 'correction' THEN movement_date ELSE NULL END) as orig_date,
+        MAX(movement_date) as any_date,
+        COALESCE(SUM(quantity), 0.0) as net_qty,
+        COALESCE(SUM(CASE WHEN quantity > 0 THEN total_cost ELSE -total_cost END), 0.0) as net_signed_cost
+      FROM stock_movements
+      WHERE reference_type = ? AND reference_id = ?
+      GROUP BY ingredient_id, batch_id, unit_cost
+    ''', [referenceType, referenceId]);
 
     final now = DateTime.now().toIso8601String();
     final today = now.substring(0, 10);
 
-    for (final m in movements) {
-      final qty = (m['quantity'] as num).toDouble();
-      final batchId = m['batch_id'] as int?;
+    for (final g in grouped) {
+      final netQty = (g['net_qty'] as num).toDouble();
+      if (netQty.abs() <= 0.00001) continue;
 
-      if (qty < 0) {
-        // Was a deduction: restore quantity back to batch
-        final restoreQty = qty.abs();
+      final batchId = g['batch_id'] as int?;
+      final ingredientId = g['ingredient_id'] as int;
+      final unitCost = (g['unit_cost'] as num).toDouble();
+      final totalCostAbs = (g['net_signed_cost'] as num).toDouble().abs();
+      final moveDate = (g['orig_date'] as String?) ?? (g['any_date'] as String?) ?? today;
+
+      if (netQty < 0) {
+        // Net deduction: restore quantity back to batch
+        final restoreQty = netQty.abs();
         if (batchId != null) {
           await txn.execute('''
             UPDATE stock_batches 
@@ -203,21 +218,21 @@ class InventoryService {
         final corrCode = 'CORR-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(9999)}';
         await txn.insert('stock_movements', {
           'movement_code': corrCode,
-          'ingredient_id': m['ingredient_id'],
+          'ingredient_id': ingredientId,
           'batch_id': batchId,
           'movement_type': 'correction',
           'quantity': restoreQty,
-          'unit_cost': m['unit_cost'],
-          'total_cost': m['total_cost'],
-          'movement_date': today,
+          'unit_cost': unitCost,
+          'total_cost': totalCostAbs,
+          'movement_date': moveDate,
           'reference_type': referenceType,
           'reference_id': referenceId,
-          'notes': 'Reversal of ${m['movement_code']}: $reversalReason',
+          'notes': 'Reversal of $referenceType #$referenceId: $reversalReason',
           'created_at': now,
         });
-      } else if (qty > 0) {
-        // Was an addition (like purchase or opening): deduct quantity from batch
-        final deductQty = qty;
+      } else {
+        // Net addition (like purchase or opening): deduct quantity from batch
+        final deductQty = netQty;
         if (batchId != null) {
           await txn.execute('''
             UPDATE stock_batches 
@@ -231,16 +246,16 @@ class InventoryService {
         final corrCode = 'CORR-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(9999)}';
         await txn.insert('stock_movements', {
           'movement_code': corrCode,
-          'ingredient_id': m['ingredient_id'],
+          'ingredient_id': ingredientId,
           'batch_id': batchId,
           'movement_type': 'correction',
           'quantity': -deductQty,
-          'unit_cost': m['unit_cost'],
-          'total_cost': m['total_cost'],
-          'movement_date': today,
+          'unit_cost': unitCost,
+          'total_cost': totalCostAbs,
+          'movement_date': moveDate,
           'reference_type': referenceType,
           'reference_id': referenceId,
-          'notes': 'Reversal of ${m['movement_code']}: $reversalReason',
+          'notes': 'Reversal of $referenceType #$referenceId: $reversalReason',
           'created_at': now,
         });
       }
