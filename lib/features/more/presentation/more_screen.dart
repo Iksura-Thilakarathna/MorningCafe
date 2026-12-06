@@ -13,11 +13,15 @@ import '../../wastage/presentation/wastage_screen.dart';
 class MoreScreen extends StatelessWidget {
   final ThemeMode currentThemeMode;
   final Function(ThemeMode) onThemeModeChanged;
+  final VoidCallback? onSecuritySettingsChanged;
+  final VoidCallback? onLockAppRequested;
 
   const MoreScreen({
     super.key,
     required this.currentThemeMode,
     required this.onThemeModeChanged,
+    this.onSecuritySettingsChanged,
+    this.onLockAppRequested,
   });
 
   @override
@@ -83,12 +87,14 @@ class MoreScreen extends StatelessWidget {
       },
       {
         'title': 'Settings & Security',
-        'subtitle': 'Business profile, biometric lock & theme mode',
+        'subtitle': 'Business profile, PIN & fingerprint lock, theme mode',
         'icon': Icons.settings_outlined,
         'color': isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
         'page': SettingsScreen(
           currentThemeMode: currentThemeMode,
           onThemeModeChanged: onThemeModeChanged,
+          onSecuritySettingsChanged: onSecuritySettingsChanged,
+          onLockAppRequested: onLockAppRequested,
         ),
       },
     ];

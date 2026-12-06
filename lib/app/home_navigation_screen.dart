@@ -9,11 +9,15 @@ import '../../features/sales/presentation/sales_screen.dart';
 class HomeNavigationScreen extends StatefulWidget {
   final ThemeMode currentThemeMode;
   final Function(ThemeMode) onThemeModeChanged;
+  final VoidCallback? onSecuritySettingsChanged;
+  final VoidCallback? onLockAppRequested;
 
   const HomeNavigationScreen({
     super.key,
     required this.currentThemeMode,
     required this.onThemeModeChanged,
+    this.onSecuritySettingsChanged,
+    this.onLockAppRequested,
   });
 
   @override
@@ -59,6 +63,8 @@ class _HomeNavigationScreenState extends State<HomeNavigationScreen> {
               ? MoreScreen(
                   currentThemeMode: widget.currentThemeMode,
                   onThemeModeChanged: widget.onThemeModeChanged,
+                  onSecuritySettingsChanged: widget.onSecuritySettingsChanged,
+                  onLockAppRequested: widget.onLockAppRequested,
                 )
               : const SizedBox.shrink(),
         ],

@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:local_auth/local_auth.dart';
 import 'package:sqflite/sqflite.dart';
 import 'app/home_navigation_screen.dart';
 import 'core/database/database_helper.dart';
+import 'core/services/auth_service.dart';
 import 'core/theme/app_theme.dart';
+import 'features/auth/presentation/app_lock_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -35,15 +36,43 @@ class MorningCafeApp extends StatefulWidget {
   State<MorningCafeApp> createState() => _MorningCafeAppState();
 }
 
-class _MorningCafeAppState extends State<MorningCafeApp> {
+class _MorningCafeAppState extends State<MorningCafeApp> with WidgetsBindingObserver {
+  final AuthService _authService = AuthService();
+
   ThemeMode _themeMode = ThemeMode.light;
+  AuthStatus _authStatus = const AuthStatus(
+    hasPin: false,
+    biometricEnabled: false,
+    autoLockOnBackground: true,
+  );
   bool _isAuthenticated = true;
   bool _checkingAuth = false;
+  bool _isAuthenticatingBiometric = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadSettingsAndCheckAuth();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused &&
+        !_isAuthenticatingBiometric &&
+        _authStatus.isLockEnabled &&
+        _authStatus.autoLockOnBackground &&
+        _isAuthenticated) {
+      setState(() {
+        _isAuthenticated = false;
+      });
+    }
   }
 
   Future<void> _loadSettingsAndCheckAuth() async {
@@ -62,42 +91,47 @@ class _MorningCafeAppState extends State<MorningCafeApp> {
       }
     }
 
-    // Check biometric lock
-    final bioRes = await db.query('app_settings', where: 'key = ?', whereArgs: ['biometric_enabled']);
-    final isBio = bioRes.isNotEmpty && bioRes.first['value'] == 'true';
+    final status = await _authService.getAuthStatus();
 
-    if (isBio) {
+    if (mounted) {
       setState(() {
-        _isAuthenticated = false;
-        _checkingAuth = true;
+        _authStatus = status;
+        _isAuthenticated = !status.isLockEnabled;
+        _checkingAuth = false;
       });
-      _authenticateBiometric();
-    } else {
-      if (mounted) {
-        setState(() {});
-      }
     }
   }
 
-  Future<void> _authenticateBiometric() async {
-    final auth = LocalAuthentication();
+  Future<void> _refreshAuthStatus() async {
+    final status = await _authService.getAuthStatus();
+    if (mounted) {
+      setState(() => _authStatus = status);
+    }
+  }
+
+  Future<bool> _authenticateBiometric() async {
+    _isAuthenticatingBiometric = true;
     try {
-      final success = await auth.authenticate(
-        localizedReason: 'Unlock Morning Cafe Business Manager',
-      );
-      if (mounted) {
-        setState(() {
-          _isAuthenticated = success;
-          _checkingAuth = false;
-        });
+      final supported = await _authService.isBiometricHardwareSupported();
+      if (!supported) {
+        if (!_authStatus.hasPin && mounted) {
+          // Avoid trapping owner if hardware was disabled and no PIN exists
+          setState(() => _isAuthenticated = true);
+        }
+        return false;
       }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _isAuthenticated = true; // Fallback so owner is not permanently locked out
-          _checkingAuth = false;
-        });
-      }
+      return await _authService.authenticateWithBiometrics();
+    } finally {
+      _isAuthenticatingBiometric = false;
+    }
+  }
+
+  void _lockAppNow() async {
+    await _refreshAuthStatus();
+    if (_authStatus.isLockEnabled && mounted) {
+      setState(() {
+        _isAuthenticated = false;
+      });
     }
   }
 
@@ -109,6 +143,7 @@ class _MorningCafeAppState extends State<MorningCafeApp> {
 
   @override
   Widget build(BuildContext context) {
+    final showLock = (_checkingAuth || !_isAuthenticated) && _authStatus.isLockEnabled;
     return MaterialApp(
       title: 'Morning Cafe Business Manager',
       debugShowCheckedModeBanner: false,
@@ -116,82 +151,26 @@ class _MorningCafeAppState extends State<MorningCafeApp> {
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: _themeMode,
-      home: (_checkingAuth || !_isAuthenticated)
-          ? Builder(
-              builder: (context) {
-                final isDark = Theme.of(context).brightness == Brightness.dark;
-                return Scaffold(
-                  backgroundColor: isDark ? AppColors.backgroundDark : AppColors.backgroundLight,
-                  body: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 32),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(24),
-                              border: Border.all(
-                                color: isDark ? AppColors.borderDark : AppColors.borderLight,
-                                width: 1.5,
-                              ),
-                            ),
-                            padding: const EdgeInsets.all(8),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(18),
-                              child: Image.asset(
-                                'assets/images/logo.png',
-                                width: 130,
-                                height: 130,
-                                fit: BoxFit.contain,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 24),
-                          Text(
-                            'Morning Cafe',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 22,
-                              color: isDark ? AppColors.highlightYellow : AppColors.primary,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Piliyandala, Sri Lanka',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-                            ),
-                          ),
-                          const SizedBox(height: 28),
-                          ElevatedButton.icon(
-                            icon: Icon(
-                              Icons.fingerprint,
-                              size: 22,
-                              color: isDark ? const Color(0xFF160E0A) : Colors.white,
-                            ),
-                            label: const Text('Unlock Business Records'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
-                              foregroundColor: isDark ? const Color(0xFF160E0A) : Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                            ),
-                            onPressed: _authenticateBiometric,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
+      home: showLock
+          ? AppLockScreen(
+              hasPin: _authStatus.hasPin,
+              biometricEnabled: _authStatus.biometricEnabled,
+              onAuthenticateBiometric: _authenticateBiometric,
+              onVerifyPin: _authService.verifyPin,
+              onUnlocked: () {
+                if (mounted) {
+                  setState(() {
+                    _isAuthenticated = true;
+                    _checkingAuth = false;
+                  });
+                }
               },
             )
           : HomeNavigationScreen(
               currentThemeMode: _themeMode,
               onThemeModeChanged: _onThemeModeChanged,
+              onSecuritySettingsChanged: _refreshAuthStatus,
+              onLockAppRequested: _lockAppNow,
             ),
     );
   }

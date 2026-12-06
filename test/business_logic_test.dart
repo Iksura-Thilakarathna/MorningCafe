@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:morning_cafe/core/database/database_helper.dart';
+import 'package:morning_cafe/core/services/auth_service.dart';
 import 'package:morning_cafe/core/services/backup_service.dart';
 import 'package:morning_cafe/features/finance/data/finance_service.dart';
 import 'package:morning_cafe/features/income_expense/data/income_expense_service.dart';
@@ -1314,6 +1315,50 @@ void main() {
         ),
         throwsA(isA<StateError>()),
       );
+    });
+
+    // -------------------------------------------------------------
+    // Test 24: PIN & Fingerprint authentication configuration & verification
+    // -------------------------------------------------------------
+    test('24. App PIN hashing, verification, removal, and biometric toggle persistence', () async {
+      final authService = AuthService();
+
+      // Initially unlocked
+      var status = await authService.getAuthStatus();
+      expect(status.isLockEnabled, isFalse);
+      expect(status.hasPin, isFalse);
+      expect(status.biometricEnabled, isFalse);
+
+      // Invalid PIN format rejected
+      expect(() => authService.setPin('12'), throwsArgumentError);
+      expect(() => authService.setPin('abcd'), throwsArgumentError);
+
+      // Set 4-digit PIN
+      await authService.setPin('2580');
+      status = await authService.getAuthStatus();
+      expect(status.hasPin, isTrue);
+      expect(status.isLockEnabled, isTrue);
+
+      // Verify stored hash is not plaintext
+      final hashRow = await db.query('app_settings', where: 'key = ?', whereArgs: [AuthService.keyPinHash]);
+      expect(hashRow.first['value'], isNot(equals('2580')));
+
+      expect(await authService.verifyPin('2580'), isTrue);
+      expect(await authService.verifyPin('0000'), isFalse);
+
+      // Enable biometric lock and disable auto-lock on background
+      await authService.setBiometricEnabled(true);
+      await authService.setAutoLockOnBackground(false);
+      status = await authService.getAuthStatus();
+      expect(status.biometricEnabled, isTrue);
+      expect(status.autoLockOnBackground, isFalse);
+
+      // Remove PIN cleanly
+      await authService.removePin();
+      status = await authService.getAuthStatus();
+      expect(status.hasPin, isFalse);
+      expect(await authService.verifyPin('2580'), isFalse);
+      expect(status.isLockEnabled, isTrue); // Biometric still active
     });
   });
 }

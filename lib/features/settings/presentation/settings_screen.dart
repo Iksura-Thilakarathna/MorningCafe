@@ -1,18 +1,23 @@
 import 'package:flutter/material.dart';
-import 'package:local_auth/local_auth.dart';
+import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/database/database_helper.dart';
+import '../../../core/services/auth_service.dart';
 import '../../../core/theme/app_theme.dart';
 
 class SettingsScreen extends StatefulWidget {
   final ThemeMode currentThemeMode;
   final Function(ThemeMode) onThemeModeChanged;
+  final VoidCallback? onSecuritySettingsChanged;
+  final VoidCallback? onLockAppRequested;
 
   const SettingsScreen({
     super.key,
     required this.currentThemeMode,
     required this.onThemeModeChanged,
+    this.onSecuritySettingsChanged,
+    this.onLockAppRequested,
   });
 
   @override
@@ -20,8 +25,12 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final LocalAuthentication _auth = LocalAuthentication();
-  bool _biometricEnabled = false;
+  final AuthService _authService = AuthService();
+  AuthStatus _authStatus = const AuthStatus(
+    hasPin: false,
+    biometricEnabled: false,
+    autoLockOnBackground: true,
+  );
   Map<String, int> _dbStats = {};
 
   @override
@@ -32,8 +41,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadSettings() async {
     final db = await DatabaseHelper.instance.database;
-    final bioRes = await db.query('app_settings', where: 'key = ?', whereArgs: ['biometric_enabled']);
-    final isBio = bioRes.isNotEmpty && bioRes.first['value'] == 'true';
+    final authStatus = await _authService.getAuthStatus();
 
     final prodCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
     final ingCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM ingredients')) ?? 0;
@@ -42,7 +50,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (mounted) {
       setState(() {
-        _biometricEnabled = isBio;
+        _authStatus = authStatus;
         _dbStats = {
           'Products': prodCount,
           'Ingredients': ingCount,
@@ -53,32 +61,184 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _toggleBiometric(bool enabled) async {
-    if (enabled) {
-      try {
-        final canCheck = await _auth.canCheckBiometrics;
-        if (!canCheck) {
+  Future<String?> _promptPinInput({
+    required String title,
+    required String hint,
+  }) async {
+    final ctrl = TextEditingController();
+    String? errMsg;
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        return StatefulBuilder(
+          builder: (dlgCtx, setDlgState) {
+            return AlertDialog(
+              title: Text(title),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: ctrl,
+                    autofocus: true,
+                    obscureText: true,
+                    maxLength: 4,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: InputDecoration(
+                      labelText: hint,
+                      counterText: '',
+                      errorText: errMsg,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                    side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
+                  ),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+                    foregroundColor: isDark ? const Color(0xFF160E0A) : Colors.white,
+                  ),
+                  onPressed: () {
+                    final val = ctrl.text.trim();
+                    if (!RegExp(r'^\d{4}$').hasMatch(val)) {
+                      setDlgState(() => errMsg = 'Enter exactly 4 digits');
+                      return;
+                    }
+                    Navigator.pop(ctx, val);
+                  },
+                  child: const Text('Continue', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    return result;
+  }
+
+  Future<void> _setupOrChangePin() async {
+    if (_authStatus.hasPin) {
+      final current = await _promptPinInput(
+        title: 'Verify Current PIN',
+        hint: 'Enter current 4-digit PIN',
+      );
+      if (current == null || !mounted) return;
+      final ok = await _authService.verifyPin(current);
+      if (!ok) {
+        if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Biometrics not available on this device.')),
+            const SnackBar(content: Text('Incorrect current PIN.'), backgroundColor: AppColors.danger),
           );
-          return;
         }
-        final authenticated = await _auth.authenticate(
-          localizedReason: 'Please authenticate to enable biometric app lock',
-        );
-        if (!authenticated) return;
-      } catch (e) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Biometric error: $e')),
-        );
         return;
       }
     }
 
-    final db = await DatabaseHelper.instance.database;
-    await db.insert('app_settings', {'key': 'biometric_enabled', 'value': enabled ? 'true' : 'false'}, conflictAlgorithm: ConflictAlgorithm.replace);
+    if (!mounted) return;
+    final firstPin = await _promptPinInput(
+      title: _authStatus.hasPin ? 'New App PIN' : 'Set 4-Digit App PIN',
+      hint: 'Enter 4-digit PIN',
+    );
+    if (firstPin == null || !mounted) return;
 
-    setState(() => _biometricEnabled = enabled);
+    final confirmPin = await _promptPinInput(
+      title: 'Confirm App PIN',
+      hint: 'Re-enter 4-digit PIN',
+    );
+    if (confirmPin == null || !mounted) return;
+
+    if (firstPin != confirmPin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('PINs did not match. Please try again.'), backgroundColor: AppColors.danger),
+      );
+      return;
+    }
+
+    await _authService.setPin(firstPin);
+    await _loadSettings();
+    widget.onSecuritySettingsChanged?.call();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('4-digit App PIN saved successfully!'), backgroundColor: AppColors.success),
+      );
+    }
+  }
+
+  Future<void> _removePin() async {
+    final current = await _promptPinInput(
+      title: 'Confirm PIN to Remove',
+      hint: 'Enter current 4-digit PIN',
+    );
+    if (current == null || !mounted) return;
+    final ok = await _authService.verifyPin(current);
+    if (!ok) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Incorrect PIN.'), backgroundColor: AppColors.danger),
+        );
+      }
+      return;
+    }
+
+    await _authService.removePin();
+    await _loadSettings();
+    widget.onSecuritySettingsChanged?.call();
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('App PIN lock removed.')),
+      );
+    }
+  }
+
+  Future<void> _toggleBiometric(bool enabled) async {
+    if (enabled) {
+      final supported = await _authService.isBiometricHardwareSupported();
+      if (!supported) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Fingerprint/biometrics unavailable on this device. Use 4-Digit App PIN instead.'),
+            ),
+          );
+        }
+        return;
+      }
+      final authenticated = await _authService.authenticateWithBiometrics(
+        reason: 'Authenticate with fingerprint to enable app lock',
+      );
+      if (!authenticated) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Fingerprint verification cancelled.')),
+          );
+        }
+        return;
+      }
+    }
+
+    await _authService.setBiometricEnabled(enabled);
+    await _loadSettings();
+    widget.onSecuritySettingsChanged?.call();
+  }
+
+  Future<void> _toggleAutoLock(bool enabled) async {
+    await _authService.setAutoLockOnBackground(enabled);
+    await _loadSettings();
+    widget.onSecuritySettingsChanged?.call();
   }
 
   @override
@@ -186,10 +346,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const Divider(height: 1),
-                SwitchListTile(
-                  secondary: Icon(Icons.fingerprint, color: isDark ? AppColors.highlightYellow : AppColors.primary),
+                ListTile(
+                  leading: Icon(Icons.pin_outlined, color: isDark ? AppColors.highlightYellow : AppColors.primary),
                   title: Text(
-                    'Biometric App Lock',
+                    '4-Digit App PIN',
                     style: TextStyle(
                       fontWeight: FontWeight.w600,
                       fontSize: 14,
@@ -197,12 +357,106 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Require fingerprint or face ID to open app',
+                    _authStatus.hasPin ? 'PIN protection active' : 'Unlock app with a 4-digit PIN on any phone',
                     style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
                   ),
-                  value: _biometricEnabled,
+                  trailing: _authStatus.hasPin
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton(
+                              onPressed: _setupOrChangePin,
+                              child: Text(
+                                'Change',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: isDark ? AppColors.highlightYellow : AppColors.primary,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _removePin,
+                              child: Text(
+                                'Remove',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: isDark ? AppColors.highlightRed : AppColors.danger,
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      : OutlinedButton(
+                          onPressed: _setupOrChangePin,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+                            side: BorderSide(color: isDark ? AppColors.highlightYellow : AppColors.primary),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          ),
+                          child: const Text('Set PIN', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: Icon(Icons.fingerprint, color: isDark ? AppColors.highlightYellow : AppColors.primary),
+                  title: Text(
+                    'Fingerprint / Biometric Lock',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Use fingerprint or screen lock to open app',
+                    style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+                  ),
+                  value: _authStatus.biometricEnabled,
                   onChanged: _toggleBiometric,
                 ),
+                if (_authStatus.isLockEnabled) ...[
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    secondary: Icon(Icons.lock_clock_outlined, color: isDark ? AppColors.highlightOrange : AppColors.info),
+                    title: Text(
+                      'Auto-Lock in Background',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14,
+                        color: isDark ? AppColors.textDark : AppColors.darkText,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Require PIN or fingerprint when returning to app',
+                      style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+                    ),
+                    value: _authStatus.autoLockOnBackground,
+                    onChanged: _toggleAutoLock,
+                  ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.lock_outline, size: 18),
+                        label: const Text('Lock App Now', style: TextStyle(fontWeight: FontWeight.bold)),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+                          backgroundColor: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                          side: BorderSide(
+                            color: isDark ? AppColors.highlightYellow.withValues(alpha: 0.7) : AppColors.primary,
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          widget.onLockAppRequested?.call();
+                        },
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
