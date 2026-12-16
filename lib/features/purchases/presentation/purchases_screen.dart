@@ -85,7 +85,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
 
   bool _isPerQuantityPreferred(String name) {
     final lower = name.toLowerCase();
-    return lower.contains('bun') || lower.contains('egg');
+    return lower.contains('bun') || lower.contains('egg') || lower.contains('roll');
   }
 
   String _getPerQuantityPriceLabel(String name) {
@@ -93,6 +93,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     if (lower.contains('sausage bun')) return 'Price per Sausage Bun';
     if (lower.contains('burger bun')) return 'Price per Burger Bun';
     if (lower.contains('egg')) return 'Price per Egg';
+    if (lower.contains('roll')) return 'Price per Roll';
     if (lower.contains('bun')) return 'Price per Bun';
     return 'Price per Unit (LKR)';
   }

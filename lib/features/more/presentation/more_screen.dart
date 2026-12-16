@@ -157,7 +157,7 @@ class MoreScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Sausage Buns & Omelette Burgers',
+                          'Sausage Buns, Burgers & Chinese Rolls',
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,

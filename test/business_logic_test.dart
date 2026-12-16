@@ -1360,5 +1360,63 @@ void main() {
       expect(await authService.verifyPin('2580'), isFalse);
       expect(status.isLockEnabled, isTrue); // Biometric still active
     });
+
+    // -------------------------------------------------------------
+    // Test 25: Chinese Rolls ready-to-fry stock & 1-to-1 daily sales deduction
+    // -------------------------------------------------------------
+    test('25. Chinese Rolls catering stock purchase, 1-to-1 daily sales deduction, COGS, and closing stock', () async {
+      final products = await productService.getProducts();
+      final rollsProd = products.firstWhere((p) => p['name'] == 'Chinese Rolls');
+      final rollsProdId = rollsProd['id'] as int;
+      expect((rollsProd['selling_price'] as num).toDouble(), equals(120.0));
+
+      final ingredients = await ingredientService.getIngredients();
+      final rollsIng = ingredients.firstWhere((i) => i['name'] == 'Chinese Rolls');
+      final rollsIngId = rollsIng['id'] as int;
+      expect(rollsIng['measurement_unit'], equals('pieces'));
+
+      // Recipe has only 1 ingredient: 1 piece of Chinese Rolls
+      final recipe = await recipeService.getRecipeForProduct(rollsProdId);
+      expect(recipe, isNotNull);
+      final version = await recipeService.getActiveRecipeVersion(recipe!['id'] as int);
+      final items = await recipeService.getRecipeItems(version!['id'] as int);
+      expect(items.length, equals(1));
+      expect(items.first['ingredient_id'], equals(rollsIngId));
+      expect((items.first['quantity'] as num).toDouble(), equals(1.0));
+      expect(items.first['unit'], equals('pieces'));
+
+      // Purchase 20 catering rolls at LKR 60 each (LKR 1,200 total)
+      await purchaseService.recordPurchase(
+        supplierName: 'Catering Supplier',
+        invoiceNumber: 'INV-ROLL-1',
+        purchaseDate: '2026-12-16',
+        paymentStatus: 'paid',
+        items: [
+          {
+            'ingredient_id': rollsIngId,
+            'quantity': 20.0,
+            'unit': 'pieces',
+            'unit_price': 60.0,
+            'total_cost': 1200.0,
+            'usable_duration_days': 3,
+          },
+        ],
+      );
+      expect(await inventoryService.getUsableStock(rollsIngId, '2026-12-16'), equals(20.0));
+
+      // Sell 12 Chinese Rolls -> deducts exactly 12 rolls -> 8 left
+      await salesService.recordDailySales(
+        saleDate: '2026-12-16',
+        productQuantities: {rollsProdId: 12},
+      );
+      expect(await inventoryService.getUsableStock(rollsIngId, '2026-12-16'), equals(8.0));
+
+      // Verify financial calculations (12 * 120 = 1440 revenue, 12 * 60 = 720 COGS, 720 profit, 480 closing stock)
+      final summary = await financeService.calculate('2026-12-16', '2026-12-16');
+      expect(summary['sales_revenue'], equals(1440.0));
+      expect(summary['cogs'], equals(720.0));
+      expect(summary['net_profit'], equals(720.0));
+      expect(summary['closing_inventory_value'], equals(480.0));
+    });
   });
 }
