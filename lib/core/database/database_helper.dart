@@ -29,6 +29,7 @@ class DatabaseHelper {
     await instance._ensurePaperServiettesConfigured(db);
     await instance._ensureSaladLeavesInGrams(db);
     await instance._ensureSausageBunsNoSaladLeaves(db);
+    await instance._ensureChineseRollsConfigured(db);
     setDatabaseForTesting(db);
     return db;
   }
@@ -54,6 +55,7 @@ class DatabaseHelper {
     await _ensurePaperServiettesConfigured(db);
     await _ensureSaladLeavesInGrams(db);
     await _ensureSausageBunsNoSaladLeaves(db);
+    await _ensureChineseRollsConfigured(db);
     return db;
   }
 
@@ -77,6 +79,7 @@ class DatabaseHelper {
     await _ensurePaperServiettesConfigured(db);
     await _ensureSaladLeavesInGrams(db);
     await _ensureSausageBunsNoSaladLeaves(db);
+    await _ensureChineseRollsConfigured(db);
   }
 
   Future<void> _ensureSausageBunsNoSaladLeaves(Database db) async {
@@ -146,6 +149,110 @@ class DatabaseHelper {
       await db.insert(
         'app_settings',
         {'key': 'sausage_bun_salad_removed', 'value': 'true'},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_) {
+      // Graceful fallback if schema is not initialized yet
+    }
+  }
+
+  /// Ensures Chinese Rolls stock item, product, and 1-to-1 recipe exist once for both fresh and upgraded DBs.
+  Future<void> _ensureChineseRollsConfigured(Database db) async {
+    try {
+      final flag = await db.query(
+        'app_settings',
+        where: 'key = ? AND value = ?',
+        whereArgs: ['chinese_rolls_seeded', 'true'],
+      );
+      if (flag.isNotEmpty) return;
+
+      final now = DateTime.now().toIso8601String();
+
+      // 1. Ensure Chinese Rolls stock ingredient exists
+      final existingIng = await db.query(
+        'ingredients',
+        where: 'name LIKE ? OR name = ?',
+        whereArgs: ['%Chinese Roll%', 'Rolls'],
+      );
+      int rollsIngId;
+      if (existingIng.isEmpty) {
+        rollsIngId = await db.insert('ingredients', {
+          'name': 'Chinese Rolls',
+          'description': 'Pre-made catering rolls for frying and serving',
+          'measurement_unit': 'pieces',
+          'min_stock_level': 20.0,
+          'default_usable_days': 3,
+          'default_storage_info': 'Chilled container, refrigerator / freezer',
+          'is_active': 1,
+          'notes': 'Ready-made catering rolls; no extra raw ingredients required',
+          'created_at': now,
+          'updated_at': now,
+        });
+      } else {
+        rollsIngId = existingIng.first['id'] as int;
+      }
+
+      // 2. Ensure Chinese Rolls product exists
+      final existingProd = await db.query(
+        'products',
+        where: 'name LIKE ?',
+        whereArgs: ['%Chinese Roll%'],
+      );
+      int rollsProdId;
+      if (existingProd.isEmpty) {
+        rollsProdId = await db.insert('products', {
+          'name': 'Chinese Rolls',
+          'description': 'Crispy fried catering roll served hot',
+          'selling_price': 120.00,
+          'is_active': 1,
+          'created_at': now,
+          'updated_at': now,
+        });
+        await db.insert('product_price_history', {
+          'product_id': rollsProdId,
+          'old_price': 0.00,
+          'new_price': 120.00,
+          'changed_at': now,
+          'changed_by': 'system_migration',
+          'reason': 'Initial Chinese Rolls configuration',
+        });
+      } else {
+        rollsProdId = existingProd.first['id'] as int;
+      }
+
+      // 3. Ensure 1-to-1 recipe links product Chinese Rolls -> 1 piece Chinese Rolls stock
+      final existingRec = await db.query(
+        'product_recipes',
+        where: 'product_id = ?',
+        whereArgs: [rollsProdId],
+      );
+      if (existingRec.isEmpty) {
+        final recipeId = await db.insert('product_recipes', {
+          'product_id': rollsProdId,
+          'name': 'Standard Chinese Rolls Recipe',
+          'description': '1 catering roll (fried and served)',
+          'is_active': 1,
+          'created_at': now,
+          'updated_at': now,
+        });
+        final versionId = await db.insert('product_recipe_versions', {
+          'recipe_id': recipeId,
+          'version_number': 1,
+          'effective_from': '2026-01-01',
+          'notes': '1-to-1 catering roll stock deduction',
+          'created_at': now,
+        });
+        await db.insert('product_recipe_items', {
+          'recipe_version_id': versionId,
+          'ingredient_id': rollsIngId,
+          'quantity': 1.0,
+          'unit': 'pieces',
+        });
+      }
+
+      await db.insert(
+        'app_settings',
+        {'key': 'chinese_rolls_seeded', 'value': 'true'},
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     } catch (_) {
@@ -838,10 +945,19 @@ class DatabaseHelper {
       'created_at': now,
       'updated_at': now,
     });
+    await db.insert('products', {
+      'id': 4,
+      'name': 'Chinese Rolls',
+      'description': 'Crispy fried catering roll served hot',
+      'selling_price': 120.00,
+      'is_active': 1,
+      'created_at': now,
+      'updated_at': now,
+    });
 
     // Initial Price History
-    for (int pid = 1; pid <= 3; pid++) {
-      final price = (pid == 1) ? 120.00 : 150.00;
+    for (int pid = 1; pid <= 4; pid++) {
+      final price = (pid == 1 || pid == 4) ? 120.00 : 150.00;
       await db.insert('product_price_history', {
         'product_id': pid,
         'old_price': 0.00,
@@ -865,6 +981,7 @@ class DatabaseHelper {
       {'id': 9, 'name': 'Packaging Bags', 'unit': 'pieces', 'min': 50.0, 'days': null, 'storage': 'Packaging dry shelf'},
       {'id': 10, 'name': 'Tomatoes', 'unit': 'grams', 'min': 200.0, 'days': 3, 'storage': 'Chilled container, refrigerated'},
       {'id': 11, 'name': 'Paper Serviettes', 'unit': 'pieces', 'min': 100.0, 'days': null, 'storage': 'Packaging / counter shelf'},
+      {'id': 12, 'name': 'Chinese Rolls', 'unit': 'pieces', 'min': 20.0, 'days': 3, 'storage': 'Chilled container, refrigerator / freezer'},
     ];
 
     for (final ing in initialIngredients) {
@@ -990,6 +1107,15 @@ class DatabaseHelper {
       'created_at': now,
       'updated_at': now,
     });
+    await db.insert('product_recipes', {
+      'id': 4,
+      'product_id': 4,
+      'name': 'Standard Chinese Rolls Recipe',
+      'description': '1 catering roll (fried and served)',
+      'is_active': 1,
+      'created_at': now,
+      'updated_at': now,
+    });
 
     // Recipe Versions (Version 1, effective 2026-01-01)
     await db.insert('product_recipe_versions', {
@@ -1016,6 +1142,14 @@ class DatabaseHelper {
       'notes': 'Initial standard recipe',
       'created_at': now,
     });
+    await db.insert('product_recipe_versions', {
+      'id': 4,
+      'recipe_id': 4,
+      'version_number': 1,
+      'effective_from': '2026-01-01',
+      'notes': '1-to-1 catering roll stock deduction',
+      'created_at': now,
+    });
 
     // Recipe Items
     // Single Sausage Bun: 1 sausage bun (id 1), 1 sausage (id 3), 10 ml mayo (id 5), 10 ml tomato sauce (id 6)
@@ -1037,6 +1171,9 @@ class DatabaseHelper {
     await db.insert('product_recipe_items', {'recipe_version_id': 3, 'ingredient_id': 7, 'quantity': 10.0, 'unit': 'grams'});
     await db.insert('product_recipe_items', {'recipe_version_id': 3, 'ingredient_id': 10, 'quantity': 20.0, 'unit': 'grams'});
 
+    // Chinese Rolls: 1 catering roll (id 12)
+    await db.insert('product_recipe_items', {'recipe_version_id': 4, 'ingredient_id': 12, 'quantity': 1.0, 'unit': 'pieces'});
+
     // 5. App Settings
     await db.insert('app_settings', {'key': 'business_name', 'value': 'Morning Cafe'});
     await db.insert('app_settings', {'key': 'business_location', 'value': 'Piliyandala, Sri Lanka'});
@@ -1045,6 +1182,7 @@ class DatabaseHelper {
     await db.insert('app_settings', {'key': 'theme_mode', 'value': 'system'});
     await db.insert('app_settings', {'key': 'biometric_enabled', 'value': 'false'});
     await db.insert('app_settings', {'key': 'last_backup_date', 'value': ''});
+    await db.insert('app_settings', {'key': 'chinese_rolls_seeded', 'value': 'true'});
   }
 
   /// Execute code inside a transactional block
