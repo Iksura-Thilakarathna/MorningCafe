@@ -1616,5 +1616,71 @@ void main() {
       expect(fin['wastage_cost'], closeTo(320.0, 0.001));
       expect(fin['closing_inventory_value'], closeTo(240.0, 0.001));
     });
+
+    // -------------------------------------------------------------
+    // Test 28: Variable pack sizes for Sausages & Chinese Rolls
+    // -------------------------------------------------------------
+    test('28. Variable pack size (packs count, price per pack, pieces per pack) works for Sausages and Rolls', () async {
+      final ings = await ingredientService.getIngredients();
+      final sausagesId = ings.firstWhere((i) => i['name'] == 'Sausages')['id'] as int;
+      final rollsId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+
+      // Chinese Rolls should now have 'pack' unit conversion registered by default
+      final rollConvs = await ingredientService.getConversions(rollsId);
+      expect(rollConvs.any((c) => c['purchase_unit'] == 'pack'), isTrue);
+
+      // 3 packs of Goldi sausages, 12 pieces per pack @ LKR 389/pack = LKR 1,167 total (36 pieces @ 32.4167 each)
+      // + 2 packs of catering Chinese rolls, 15 pieces per pack @ LKR 900/pack = LKR 1,800 total (30 pieces @ 60 each)
+      await purchaseService.recordPurchase(
+        supplierName: 'Goldi & Catering Depot',
+        invoiceNumber: 'INV-PACK-28',
+        purchaseDate: '2026-12-17',
+        paymentStatus: 'paid',
+        items: [
+          {
+            'ingredient_id': sausagesId,
+            'quantity': 3.0,
+            'unit': 'pack',
+            'pieces_per_pack': 12.0,
+            'unit_price': 389.0,
+            'usable_duration_days': 7,
+          },
+          {
+            'ingredient_id': rollsId,
+            'quantity': 2.0,
+            'unit': 'pack',
+            'pieces_per_pack': 15.0,
+            'unit_price': 900.0,
+            'usable_duration_days': 3,
+          },
+        ],
+      );
+
+      expect(await inventoryService.getUsableStock(sausagesId, '2026-12-17'), closeTo(36.0, 0.001));
+      expect(await inventoryService.getUsableStock(rollsId, '2026-12-17'), closeTo(30.0, 0.001));
+
+      final sausageBatches = await inventoryService.getBatchDetails(sausagesId);
+      expect((sausageBatches.first['unit_cost'] as num).toDouble(), closeTo(1167.0 / 36.0, 0.0001));
+
+      final rollBatches = await inventoryService.getBatchDetails(rollsId);
+      expect((rollBatches.first['unit_cost'] as num).toDouble(), closeTo(60.0, 0.0001));
+
+      // Sell 12 Single Sausage Buns (12 sausages = 1 pack = LKR 389.00 COGS) + 10 Chinese Rolls (LKR 600.00 COGS)
+      final prods = await productService.getProducts();
+      final ssbId = prods.firstWhere((p) => p['name'] == 'Single Sausage Bun')['id'] as int;
+      final rollProdId = prods.firstWhere((p) => p['name'] == 'Chinese Rolls')['id'] as int;
+
+      await salesService.recordDailySales(
+        saleDate: '2026-12-17',
+        productQuantities: {ssbId: 12, rollProdId: 10},
+      );
+
+      expect(await inventoryService.getUsableStock(sausagesId, '2026-12-17'), closeTo(24.0, 0.001));
+      expect(await inventoryService.getUsableStock(rollsId, '2026-12-17'), closeTo(20.0, 0.001));
+
+      final fin = await financeService.calculate('2026-12-17', '2026-12-17');
+      expect(fin['sales_revenue'], closeTo(12 * 120.0 + 10 * 120.0, 0.001)); // 2,640
+      expect(fin['cogs'], closeTo(389.0 + 600.0, 0.001)); // 989.00 exact!
+    });
   });
 }

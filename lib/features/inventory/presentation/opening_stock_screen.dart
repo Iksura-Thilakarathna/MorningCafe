@@ -18,8 +18,10 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
   List<Map<String, dynamic>> _ingredients = [];
   int? _selectedIngredientId;
   String _unit = '';
+  bool _entryByPack = false;
   final TextEditingController _qtyController = TextEditingController();
   final TextEditingController _costController = TextEditingController();
+  final TextEditingController _pcsPerPackController = TextEditingController(text: '10');
   final TextEditingController _daysController = TextEditingController();
   final TextEditingController _notesController = TextEditingController();
 
@@ -40,7 +42,9 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
         _ingredients = list;
         if (list.isNotEmpty) {
           _selectedIngredientId = list.first['id'] as int;
+          final name = list.first['name'] as String;
           _unit = list.first['measurement_unit'] as String;
+          _entryByPack = _supportsVariablePack(name);
           if (list.first['default_usable_days'] != null) {
             _daysController.text = list.first['default_usable_days'].toString();
           }
@@ -53,9 +57,14 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
   void _onIngredientChanged(int? id) {
     if (id == null) return;
     final item = _ingredients.firstWhere((i) => i['id'] == id);
+    final name = item['name'] as String;
     setState(() {
       _selectedIngredientId = id;
       _unit = item['measurement_unit'] as String;
+      _entryByPack = _supportsVariablePack(name);
+      if (_entryByPack && _pcsPerPackController.text.trim().isEmpty) {
+        _pcsPerPackController.text = '10';
+      }
       if (item['default_usable_days'] != null) {
         _daysController.text = item['default_usable_days'].toString();
       } else {
@@ -67,25 +76,33 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
   Future<void> _submitOpeningStock() async {
     if (_selectedIngredientId == null) return;
 
-    final qty = Formatters.parseDouble(_qtyController.text);
-    final cost = Formatters.parseDouble(_costController.text);
+    final rawQty = Formatters.parseDouble(_qtyController.text);
+    final rawCost = Formatters.parseDouble(_costController.text);
+    final pcsPerPack = Formatters.parseDouble(_pcsPerPackController.text);
     final days = _daysController.text.isNotEmpty ? Formatters.parseInt(_daysController.text) : null;
 
-    if (qty <= 0) {
+    if (rawQty <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Quantity must be greater than zero.')));
       return;
     }
-    if (cost < 0) {
+    if (_entryByPack && pcsPerPack <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pieces in a pack must be greater than zero.')));
+      return;
+    }
+    if (rawCost < 0) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Estimated cost cannot be negative.')));
       return;
     }
+
+    final qty = _entryByPack ? (rawQty * pcsPerPack) : rawQty;
+    final unitCost = _entryByPack ? (rawCost / pcsPerPack) : rawCost;
 
     setState(() => _isSaving = true);
     try {
       await _inventoryService.recordOpeningStock(
         ingredientId: _selectedIngredientId!,
         quantity: qty,
-        unitCost: cost,
+        unitCost: unitCost,
         date: Formatters.date(_stockDate),
         usableDurationDays: days,
         notes: _notesController.text.trim(),
@@ -112,6 +129,11 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
     return lower.contains('bun') || lower.contains('egg') || lower.contains('roll');
   }
 
+  bool _supportsVariablePack(String name) {
+    final lower = name.toLowerCase();
+    return (lower.contains('sausage') && !lower.contains('bun')) || lower.contains('roll');
+  }
+
   String _getPerQuantityPriceLabel(String name) {
     final lower = name.toLowerCase();
     if (lower.contains('sausage bun')) return 'Price per Sausage Bun';
@@ -130,9 +152,13 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
       orElse: () => {'name': ''},
     );
     final ingName = selectedIng['name'] as String? ?? '';
-    final isPerQty = _isPerQuantityPreferred(ingName);
+    final canUsePacks = _supportsVariablePack(ingName);
+    final isPerQty = !(_entryByPack && canUsePacks) && _isPerQuantityPreferred(ingName);
     final qtyVal = Formatters.parseDouble(_qtyController.text);
     final costVal = Formatters.parseDouble(_costController.text);
+    final pcsPerPackVal = Formatters.parseDouble(_pcsPerPackController.text);
+    final effectiveStockQty = (_entryByPack && canUsePacks && pcsPerPackVal > 0) ? (qtyVal * pcsPerPackVal) : qtyVal;
+    final effectiveUnitCost = (_entryByPack && canUsePacks && pcsPerPackVal > 0) ? (costVal / pcsPerPackVal) : costVal;
 
     return Scaffold(
       appBar: AppBar(
@@ -193,27 +219,86 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
                     }).toList(),
                     onChanged: _onIngredientChanged,
                   ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: _qtyController,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
-                      labelText: 'Initial Quantity in Stock',
-                      suffixText: _unit,
+                  if (canUsePacks) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        ChoiceChip(
+                          label: const Text('By Packs'),
+                          selected: _entryByPack,
+                          onSelected: (_) => setState(() => _entryByPack = true),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: const Text('By Pieces'),
+                          selected: !_entryByPack,
+                          onSelected: (_) => setState(() => _entryByPack = false),
+                        ),
+                      ],
                     ),
-                    onChanged: (_) => setState(() {}),
-                  ),
+                  ],
                   const SizedBox(height: 14),
-                  TextField(
-                    controller: _costController,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
-                      labelText: isPerQty ? _getPerQuantityPriceLabel(ingName) : 'Estimated Unit Cost (LKR)',
-                      prefixText: 'LKR ',
-                      suffixText: isPerQty ? 'each' : 'per $_unit',
+                  if (_entryByPack && canUsePacks) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _qtyController,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'Packs Count',
+                              suffixText: 'packs',
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: _pcsPerPackController,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'Pieces in a Pack',
+                              suffixText: 'pcs/pack',
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                      ],
                     ),
-                    onChanged: (_) => setState(() {}),
-                  ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _costController,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        labelText: 'Price per Pack',
+                        prefixText: 'LKR ',
+                        suffixText: 'per pack',
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ] else ...[
+                    TextField(
+                      controller: _qtyController,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'Initial Quantity in Stock',
+                        suffixText: _unit,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _costController,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: isPerQty ? _getPerQuantityPriceLabel(ingName) : 'Estimated Unit Cost (LKR)',
+                        prefixText: 'LKR ',
+                        suffixText: isPerQty ? 'each' : 'per $_unit',
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ],
                   if (qtyVal > 0 && costVal > 0) ...[
                     const SizedBox(height: 10),
                     Container(
@@ -226,18 +311,24 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Row(
-                            children: [
-                              Icon(Icons.calculate_outlined, size: 16, color: isDark ? AppColors.highlightYellow : AppColors.primary),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Total Valuation (${Formatters.number(qtyVal)} × ${Formatters.currency(costVal)}):',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Icon(Icons.calculate_outlined, size: 16, color: isDark ? AppColors.highlightYellow : AppColors.primary),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    (_entryByPack && canUsePacks && pcsPerPackVal > 0)
+                                        ? '${Formatters.number(effectiveStockQty)} pcs (${Formatters.currency(effectiveUnitCost)}/pc):'
+                                        : 'Total Valuation (${Formatters.number(qtyVal)} × ${Formatters.currency(costVal)}):',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                           Text(
                             Formatters.currency(qtyVal * costVal),
