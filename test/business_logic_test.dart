@@ -1418,5 +1418,203 @@ void main() {
       expect(summary['net_profit'], equals(720.0));
       expect(summary['closing_inventory_value'], equals(480.0));
     });
+
+    // -------------------------------------------------------------
+    // Test 26: Full end-to-end "all data" financial, FIFO, multi-unit, wastage, reconciliation, period lock & backup audit
+    // -------------------------------------------------------------
+    test('26. Complete end-to-end calculation audit across all 4 products and all 12 ingredients', () async {
+      final prods = await productService.getProducts();
+      final ings = await ingredientService.getIngredients();
+      int prodId(String name) => prods.firstWhere((p) => p['name'] == name)['id'] as int;
+      int ingId(String name) => ings.firstWhere((i) => i['name'] == name)['id'] as int;
+
+      expect(prods.length, greaterThanOrEqualTo(4));
+      expect(ings.length, greaterThanOrEqualTo(12));
+
+      final sausageBunsId = ingId('Sausage Buns');
+      final burgerBunsId = ingId('Omelette Burger Buns');
+      final sausagesId = ingId('Sausages');
+      final eggsId = ingId('Eggs');
+      final mayoId = ingId('Mayonnaise');
+      final sauceId = ingId('Tomato Sauce');
+      final saladId = ingId('Salad Leaves');
+      final oilId = ingId('Cooking Oil');
+      final bagsId = ingId('Packaging Bags');
+      final tomatoesId = ingId('Tomatoes');
+      final serviettesId = ingId('Paper Serviettes');
+      final rollsIngId = ingId('Chinese Rolls');
+
+      // 1. Opening Stock before period (2026-12-10) -> Total = 3,000.00 LKR
+      await inventoryService.recordOpeningStock(ingredientId: sausagesId, quantity: 10, unitCost: 20.0, date: '2026-12-10'); // 200
+      await inventoryService.recordOpeningStock(ingredientId: mayoId, quantity: 500, unitCost: 1.5, date: '2026-12-10');     // 750
+      await inventoryService.recordOpeningStock(ingredientId: sauceId, quantity: 500, unitCost: 1.2, date: '2026-12-10');    // 600
+      await inventoryService.recordOpeningStock(ingredientId: oilId, quantity: 1000, unitCost: 1.0, date: '2026-12-10');     // 1000
+      await inventoryService.recordOpeningStock(ingredientId: bagsId, quantity: 50, unitCost: 5.0, date: '2026-12-10');      // 250
+      await inventoryService.recordOpeningStock(ingredientId: serviettesId, quantity: 100, unitCost: 2.0, date: '2026-12-10'); // 200
+
+      // 2. Paid multi-item purchase (2026-12-11) using pieces, packs, kg, pack->grams -> Total = 5,300.00
+      await purchaseService.recordPurchase(
+        supplierName: 'Central Wholesale Market',
+        invoiceNumber: 'INV-ALL-1',
+        purchaseDate: '2026-12-11',
+        paymentStatus: 'paid',
+        items: [
+          {'ingredient_id': sausageBunsId, 'quantity': 30.0, 'unit': 'pieces', 'total_cost': 900.0, 'usable_duration_days': 7},
+          {'ingredient_id': burgerBunsId, 'quantity': 20.0, 'unit': 'pieces', 'total_cost': 800.0, 'usable_duration_days': 7},
+          {'ingredient_id': sausagesId, 'quantity': 3.0, 'unit': 'pack', 'total_cost': 750.0, 'usable_duration_days': 7}, // 3*10 = 30 pcs @ 25
+          {'ingredient_id': eggsId, 'quantity': 20.0, 'unit': 'pieces', 'total_cost': 900.0, 'usable_duration_days': 7},
+          {'ingredient_id': saladId, 'quantity': 0.5, 'unit': 'kg', 'total_cost': 200.0, 'usable_duration_days': 7}, // 500g @ 0.40
+          {'ingredient_id': tomatoesId, 'quantity': 1.0, 'unit': 'pack', 'total_cost': 250.0, 'usable_duration_days': 7}, // 500g @ 0.50
+          {'ingredient_id': rollsIngId, 'quantity': 25.0, 'unit': 'pieces', 'total_cost': 1500.0, 'usable_duration_days': 7}, // 25 pcs @ 60
+        ],
+      );
+
+      // 3. Pending credit purchase (2026-12-12) using 100-pc bundle + second roll batch -> Total = 900.00
+      await purchaseService.recordPurchase(
+        supplierName: 'Packaging & Roll Depot',
+        invoiceNumber: 'INV-ALL-2',
+        purchaseDate: '2026-12-12',
+        paymentStatus: 'pending',
+        items: [
+          {'ingredient_id': serviettesId, 'quantity': 1.0, 'unit': 'bundle', 'total_cost': 250.0}, // 100 pcs @ 2.50
+          {'ingredient_id': rollsIngId, 'quantity': 10.0, 'unit': 'pieces', 'total_cost': 650.0, 'usable_duration_days': 7}, // 10 pcs @ 65
+        ],
+      );
+
+      // 4. Daily Sale across all 4 products (2026-12-12) -> Revenue = 3,750.00, COGS = 2,361.00
+      await salesService.recordDailySales(
+        saleDate: '2026-12-12',
+        productQuantities: {
+          prodId('Single Sausage Bun'): 10, // 1,200
+          prodId('Double Sausage Bun'): 5,  // 750
+          prodId('Omelette Burger'): 4,     // 600
+          prodId('Chinese Rolls'): 10,      // 1,200
+        },
+      );
+
+      // 5. Multi-batch Wastage (2026-12-13): 20 rolls (15 @ 60 + 5 @ 65 = 1,225) + 2 eggs @ 45 (90) = 1,315.00
+      await wastageService.recordWastage(
+        ingredientId: rollsIngId,
+        quantity: 20.0,
+        reason: 'Spoiled after fryer batch',
+        wastageDate: '2026-12-13',
+      );
+      await wastageService.recordWastage(
+        ingredientId: eggsId,
+        quantity: 2.0,
+        reason: 'Broken shell',
+        wastageDate: '2026-12-13',
+      );
+
+      // 6. Physical Stock Count Reconciliation on Packaging Bags (2026-12-14): 50 system vs 46 actual = -4 @ 5 = -20.00
+      await inventoryService.performStockReconciliation(
+        countDate: '2026-12-14',
+        counts: [
+          {'ingredient_id': bagsId, 'physical_quantity': 46.0},
+        ],
+      );
+
+      // 7. Operating Expenses & Additional Income (paid vs pending split, 2026-12-15)
+      await incomeExpenseService.recordExpense(category: 'Gas / Fuel', amount: 500.0, expenseDate: '2026-12-15', paymentStatus: 'paid');
+      await incomeExpenseService.recordExpense(category: 'Transport', amount: 200.0, expenseDate: '2026-12-15', paymentStatus: 'pending');
+      await incomeExpenseService.recordIncome(category: 'Snack Box Order', amount: 1000.0, transactionDate: '2026-12-15', paymentStatus: 'received');
+      await incomeExpenseService.recordIncome(category: 'Catering Event', amount: 400.0, transactionDate: '2026-12-15', paymentStatus: 'pending');
+
+      // 8. Verify Stock Balances Across All 12 Ingredients on 2026-12-16
+      expect(await inventoryService.getUsableStock(sausageBunsId, '2026-12-16'), closeTo(15.0, 0.001));
+      expect(await inventoryService.getUsableStock(burgerBunsId, '2026-12-16'), closeTo(16.0, 0.001));
+      expect(await inventoryService.getUsableStock(sausagesId, '2026-12-16'), closeTo(20.0, 0.001));
+      expect(await inventoryService.getUsableStock(eggsId, '2026-12-16'), closeTo(14.0, 0.001));
+      expect(await inventoryService.getUsableStock(mayoId, '2026-12-16'), closeTo(310.0, 0.001));
+      expect(await inventoryService.getUsableStock(sauceId, '2026-12-16'), closeTo(350.0, 0.001));
+      expect(await inventoryService.getUsableStock(saladId, '2026-12-16'), closeTo(460.0, 0.001));
+      expect(await inventoryService.getUsableStock(oilId, '2026-12-16'), closeTo(1000.0, 0.001));
+      expect(await inventoryService.getUsableStock(bagsId, '2026-12-16'), closeTo(46.0, 0.001));
+      expect(await inventoryService.getUsableStock(tomatoesId, '2026-12-16'), closeTo(420.0, 0.001));
+      expect(await inventoryService.getUsableStock(serviettesId, '2026-12-16'), closeTo(200.0, 0.001));
+      expect(await inventoryService.getUsableStock(rollsIngId, '2026-12-16'), closeTo(5.0, 0.001));
+
+      // 9. Verify Full Financial Statement & Cash Flow Reconciliation
+      final stmt = await financeService.calculate('2026-12-11', '2026-12-16');
+      expect(stmt['sales_revenue'], closeTo(3750.0, 0.001));
+      expect(stmt['units_sold'], equals(29));
+      expect(stmt['cogs'], closeTo(2361.0, 0.001));
+      expect(stmt['gross_profit'], closeTo(1389.0, 0.001));
+      expect(stmt['additional_income'], closeTo(1400.0, 0.001));
+      expect(stmt['received_additional_income'], closeTo(1000.0, 0.001));
+      expect(stmt['wastage_cost'], closeTo(1315.0, 0.001));
+      expect(stmt['operating_expenses'], closeTo(700.0, 0.001));
+      expect(stmt['paid_operating_expenses'], closeTo(500.0, 0.001));
+      expect(stmt['net_profit'], closeTo(774.0, 0.001));
+
+      expect(stmt['total_purchases'], closeTo(6200.0, 0.001));
+      expect(stmt['paid_purchases'], closeTo(5300.0, 0.001));
+      expect(stmt['cash_inflows'], closeTo(4750.0, 0.001));
+      expect(stmt['cash_outflows'], closeTo(5800.0, 0.001));
+      expect(stmt['net_cash_flow'], closeTo(-1050.0, 0.001));
+
+      // Opening (3,000) + Purchases (6,200) - COGS (2,361) - Wastage (1,315) - Reconcil (-20) = 5,504.00
+      expect(stmt['opening_inventory_value'], closeTo(3000.0, 0.001));
+      expect(stmt['closing_inventory_value'], closeTo(5504.0, 0.001));
+      expect(await inventoryService.getTotalInventoryValuation(), closeTo(5504.0, 0.001));
+
+      // 10. Period Finalization & Full 23-Table JSON Backup/Restore Verification
+      final periodId = await financeService.finalizeReport('2026-12-11', '2026-12-16', 'Full audit pass');
+      expect(periodId, isPositive);
+
+      final auth = AuthService();
+      await auth.setPin('4829');
+      final backupJson = await backupService.createBackupJson();
+      await productService.updateProduct(
+        id: prodId('Chinese Rolls'),
+        name: 'Chinese Rolls',
+        newPrice: 999.0,
+      );
+      await backupService.restoreFromBackup(backupJson);
+
+      final restoredProd = await productService.getProductById(prodId('Chinese Rolls'));
+      expect((restoredProd!['selling_price'] as num).toDouble(), equals(120.0));
+
+      final restoredStmt = await financeService.calculate('2026-12-11', '2026-12-16');
+      expect(restoredStmt['net_profit'], closeTo(774.0, 0.001));
+      expect(await inventoryService.getTotalInventoryValuation(), closeTo(5504.0, 0.001));
+      expect(await auth.verifyPin('4829'), isTrue);
+    });
+
+    // -------------------------------------------------------------
+    // Test 27: Multi-batch wastage spans batches cleanly without stock/movement mismatch
+    // -------------------------------------------------------------
+    test('27. Multi-batch wastage depletes oldest batch then overflows cleanly to next batch', () async {
+      final ings = await ingredientService.getIngredients();
+      final rollsId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+
+      await purchaseService.recordPurchase(
+        supplierName: 'Batch 1 Co',
+        invoiceNumber: 'B1',
+        purchaseDate: '2026-12-01',
+        items: [{'ingredient_id': rollsId, 'quantity': 4.0, 'unit': 'pieces', 'total_cost': 200.0}], // @ 50
+      );
+      await purchaseService.recordPurchase(
+        supplierName: 'Batch 2 Co',
+        invoiceNumber: 'B2',
+        purchaseDate: '2026-12-02',
+        items: [{'ingredient_id': rollsId, 'quantity': 6.0, 'unit': 'pieces', 'total_cost': 360.0}], // @ 60
+      );
+
+      // Waste 6 rolls -> 4 @ 50 (200) + 2 @ 60 (120) = 320 cost, 4 left @ 60 = 240
+      await wastageService.recordWastage(
+        ingredientId: rollsId,
+        quantity: 6.0,
+        reason: 'Damaged',
+        wastageDate: '2026-12-03',
+      );
+
+      expect(await inventoryService.getUsableStock(rollsId, '2026-12-03'), closeTo(4.0, 0.001));
+      expect(await inventoryService.getTotalInventoryValuation(), closeTo(240.0, 0.001));
+
+      final fin = await financeService.calculate('2026-12-01', '2026-12-05');
+      expect(fin['wastage_cost'], closeTo(320.0, 0.001));
+      expect(fin['closing_inventory_value'], closeTo(240.0, 0.001));
+    });
   });
 }
