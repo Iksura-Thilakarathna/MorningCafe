@@ -156,27 +156,29 @@ class DatabaseHelper {
     }
   }
 
-  /// Ensures Chinese Rolls stock item, product, and 1-to-1 recipe exist once for both fresh and upgraded DBs.
+  /// Ensures Chinese Rolls stock item, product, pack conversion, and 1-to-1 recipe exist once for both fresh and upgraded DBs.
   Future<void> _ensureChineseRollsConfigured(Database db) async {
     try {
-      final flag = await db.query(
+      final now = DateTime.now().toIso8601String();
+      final seededFlag = await db.query(
         'app_settings',
         where: 'key = ? AND value = ?',
         whereArgs: ['chinese_rolls_seeded', 'true'],
       );
-      if (flag.isNotEmpty) return;
 
-      final now = DateTime.now().toIso8601String();
-
-      // 1. Ensure Chinese Rolls stock ingredient exists
+      int? rollsIngId;
       final existingIng = await db.query(
         'ingredients',
         where: 'name LIKE ? OR name = ?',
         whereArgs: ['%Chinese Roll%', 'Rolls'],
       );
-      int rollsIngId;
-      if (existingIng.isEmpty) {
-        rollsIngId = await db.insert('ingredients', {
+      if (existingIng.isNotEmpty) {
+        rollsIngId = existingIng.first['id'] as int;
+      }
+
+      if (seededFlag.isEmpty) {
+        // 1. Ensure Chinese Rolls stock ingredient exists
+        rollsIngId ??= await db.insert('ingredients', {
           'name': 'Chinese Rolls',
           'description': 'Pre-made catering rolls for frying and serving',
           'measurement_unit': 'pieces',
@@ -188,73 +190,99 @@ class DatabaseHelper {
           'created_at': now,
           'updated_at': now,
         });
-      } else {
-        rollsIngId = existingIng.first['id'] as int;
+
+        // 2. Ensure Chinese Rolls product exists
+        final existingProd = await db.query(
+          'products',
+          where: 'name LIKE ?',
+          whereArgs: ['%Chinese Roll%'],
+        );
+        int rollsProdId;
+        if (existingProd.isEmpty) {
+          rollsProdId = await db.insert('products', {
+            'name': 'Chinese Rolls',
+            'description': 'Crispy fried catering roll served hot',
+            'selling_price': 120.00,
+            'is_active': 1,
+            'created_at': now,
+            'updated_at': now,
+          });
+          await db.insert('product_price_history', {
+            'product_id': rollsProdId,
+            'old_price': 0.00,
+            'new_price': 120.00,
+            'changed_at': now,
+            'changed_by': 'system_migration',
+            'reason': 'Initial Chinese Rolls configuration',
+          });
+        } else {
+          rollsProdId = existingProd.first['id'] as int;
+        }
+
+        // 3. Ensure 1-to-1 recipe links product Chinese Rolls -> 1 piece Chinese Rolls stock
+        final existingRec = await db.query(
+          'product_recipes',
+          where: 'product_id = ?',
+          whereArgs: [rollsProdId],
+        );
+        if (existingRec.isEmpty) {
+          final recipeId = await db.insert('product_recipes', {
+            'product_id': rollsProdId,
+            'name': 'Standard Chinese Rolls Recipe',
+            'description': '1 catering roll (fried and served)',
+            'is_active': 1,
+            'created_at': now,
+            'updated_at': now,
+          });
+          final versionId = await db.insert('product_recipe_versions', {
+            'recipe_id': recipeId,
+            'version_number': 1,
+            'effective_from': '2026-01-01',
+            'notes': '1-to-1 catering roll stock deduction',
+            'created_at': now,
+          });
+          await db.insert('product_recipe_items', {
+            'recipe_version_id': versionId,
+            'ingredient_id': rollsIngId,
+            'quantity': 1.0,
+            'unit': 'pieces',
+          });
+        }
+
+        await db.insert(
+          'app_settings',
+          {'key': 'chinese_rolls_seeded', 'value': 'true'},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
       }
 
-      // 2. Ensure Chinese Rolls product exists
-      final existingProd = await db.query(
-        'products',
-        where: 'name LIKE ?',
-        whereArgs: ['%Chinese Roll%'],
-      );
-      int rollsProdId;
-      if (existingProd.isEmpty) {
-        rollsProdId = await db.insert('products', {
-          'name': 'Chinese Rolls',
-          'description': 'Crispy fried catering roll served hot',
-          'selling_price': 120.00,
-          'is_active': 1,
-          'created_at': now,
-          'updated_at': now,
-        });
-        await db.insert('product_price_history', {
-          'product_id': rollsProdId,
-          'old_price': 0.00,
-          'new_price': 120.00,
-          'changed_at': now,
-          'changed_by': 'system_migration',
-          'reason': 'Initial Chinese Rolls configuration',
-        });
-      } else {
-        rollsProdId = existingProd.first['id'] as int;
-      }
-
-      // 3. Ensure 1-to-1 recipe links product Chinese Rolls -> 1 piece Chinese Rolls stock
-      final existingRec = await db.query(
-        'product_recipes',
-        where: 'product_id = ?',
-        whereArgs: [rollsProdId],
-      );
-      if (existingRec.isEmpty) {
-        final recipeId = await db.insert('product_recipes', {
-          'product_id': rollsProdId,
-          'name': 'Standard Chinese Rolls Recipe',
-          'description': '1 catering roll (fried and served)',
-          'is_active': 1,
-          'created_at': now,
-          'updated_at': now,
-        });
-        final versionId = await db.insert('product_recipe_versions', {
-          'recipe_id': recipeId,
-          'version_number': 1,
-          'effective_from': '2026-01-01',
-          'notes': '1-to-1 catering roll stock deduction',
-          'created_at': now,
-        });
-        await db.insert('product_recipe_items', {
-          'recipe_version_id': versionId,
-          'ingredient_id': rollsIngId,
-          'quantity': 1.0,
-          'unit': 'pieces',
-        });
-      }
-
-      await db.insert(
+      // 4. Ensure Chinese Rolls has a default 'pack' conversion for pack-based purchases
+      final packFlag = await db.query(
         'app_settings',
-        {'key': 'chinese_rolls_seeded', 'value': 'true'},
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        where: 'key = ? AND value = ?',
+        whereArgs: ['chinese_rolls_pack_seeded', 'true'],
       );
+      if (packFlag.isEmpty && rollsIngId != null) {
+        final existingPack = await db.query(
+          'unit_conversions',
+          where: 'ingredient_id = ? AND purchase_unit = ?',
+          whereArgs: [rollsIngId, 'pack'],
+        );
+        if (existingPack.isEmpty) {
+          await db.insert('unit_conversions', {
+            'ingredient_id': rollsIngId,
+            'purchase_unit': 'pack',
+            'stock_unit': 'pieces',
+            'multiplier': 10.0,
+            'created_at': now,
+          });
+        }
+        await db.insert(
+          'app_settings',
+          {'key': 'chinese_rolls_pack_seeded', 'value': 'true'},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
     } catch (_) {
       // Graceful fallback if schema is not initialized yet
     }
@@ -1078,6 +1106,13 @@ class DatabaseHelper {
       'multiplier': 100.0,
       'created_at': now,
     });
+    await db.insert('unit_conversions', {
+      'ingredient_id': 12,
+      'purchase_unit': 'pack',
+      'stock_unit': 'pieces',
+      'multiplier': 10.0,
+      'created_at': now,
+    });
 
     // 4. Recipes
     await db.insert('product_recipes', {
@@ -1183,6 +1218,7 @@ class DatabaseHelper {
     await db.insert('app_settings', {'key': 'biometric_enabled', 'value': 'false'});
     await db.insert('app_settings', {'key': 'last_backup_date', 'value': ''});
     await db.insert('app_settings', {'key': 'chinese_rolls_seeded', 'value': 'true'});
+    await db.insert('app_settings', {'key': 'chinese_rolls_pack_seeded', 'value': 'true'});
   }
 
   /// Execute code inside a transactional block

@@ -33,6 +33,7 @@ class PurchaseService {
         'ingredient_id': it['ingredient_id'],
         'package_quantity': it['quantity'] ?? it['package_quantity'] ?? 1.0,
         'package_unit': it['package_unit'] ?? it['unit'] ?? 'pcs',
+        'conversion_multiplier': it['conversion_multiplier'] ?? it['pieces_per_pack'],
         'total_cost': it['total_cost'] ?? ((it['quantity'] as num).toDouble() * (it['unit_price'] as num).toDouble()),
         'usable_duration_days': it['usable_duration_days'],
         'use_by_date': it['use_by_date'],
@@ -75,8 +76,11 @@ class PurchaseService {
         packageQuantity: pkgQty,
       );
 
-      final stockQty = (conv['stock_quantity'] as num).toDouble();
-      final multiplier = (conv['multiplier'] as num).toDouble();
+      final customMult = (it['conversion_multiplier'] as num?)?.toDouble();
+      final multiplier = (customMult != null && customMult > 0)
+          ? customMult
+          : (conv['multiplier'] as num).toDouble();
+      final stockQty = pkgQty * multiplier;
       final stockUnit = conv['stock_unit'] as String;
       final unitCost = stockQty > 0 ? (totalCost / stockQty) : 0.0;
 
