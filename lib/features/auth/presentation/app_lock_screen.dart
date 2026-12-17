@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 
@@ -22,10 +23,16 @@ class AppLockScreen extends StatefulWidget {
 }
 
 class _AppLockScreenState extends State<AppLockScreen> {
+  static const int _maxFailedAttempts = 5;
+  static const int _lockoutSeconds = 30;
+
   String _pin = '';
   String? _errorText;
   bool _isVerifying = false;
   bool _biometricBusy = false;
+  int _failedAttempts = 0;
+  DateTime? _lockedUntil;
+  Timer? _cooldownTimer;
 
   @override
   void initState() {
@@ -35,6 +42,43 @@ class _AppLockScreenState extends State<AppLockScreen> {
         _triggerBiometric();
       });
     }
+  }
+
+  @override
+  void dispose() {
+    _cooldownTimer?.cancel();
+    super.dispose();
+  }
+
+  bool get _isLockedOut => _lockedUntil != null && DateTime.now().isBefore(_lockedUntil!);
+
+  int get _remainingCooldownSeconds {
+    if (_lockedUntil == null) return 0;
+    final diff = _lockedUntil!.difference(DateTime.now()).inSeconds;
+    return diff > 0 ? diff + 1 : 0;
+  }
+
+  void _startCooldown() {
+    _lockedUntil = DateTime.now().add(const Duration(seconds: _lockoutSeconds));
+    _cooldownTimer?.cancel();
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (!_isLockedOut) {
+        timer.cancel();
+        setState(() {
+          _lockedUntil = null;
+          _failedAttempts = 0;
+          _errorText = null;
+        });
+      } else {
+        setState(() {
+          _errorText = 'Too many incorrect PINs. Wait ${_remainingCooldownSeconds}s.';
+        });
+      }
+    });
   }
 
   Future<void> _triggerBiometric() async {
@@ -56,7 +100,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
   }
 
   void _onDigitPressed(String digit) async {
-    if (_isVerifying || _pin.length >= 4) return;
+    if (_isVerifying || _isLockedOut || _pin.length >= 4) return;
     setState(() {
       _errorText = null;
       _pin += digit;
@@ -67,13 +111,26 @@ class _AppLockScreenState extends State<AppLockScreen> {
       final ok = await widget.onVerifyPin(_pin);
       if (!mounted) return;
       if (ok) {
+        _failedAttempts = 0;
+        _lockedUntil = null;
         widget.onUnlocked();
       } else {
-        setState(() {
-          _pin = '';
-          _isVerifying = false;
-          _errorText = 'Incorrect PIN. Try again.';
-        });
+        _failedAttempts++;
+        if (_failedAttempts >= _maxFailedAttempts) {
+          _startCooldown();
+          setState(() {
+            _pin = '';
+            _isVerifying = false;
+            _errorText = 'Too many incorrect PINs. Wait ${_remainingCooldownSeconds}s.';
+          });
+        } else {
+          final remaining = _maxFailedAttempts - _failedAttempts;
+          setState(() {
+            _pin = '';
+            _isVerifying = false;
+            _errorText = 'Incorrect PIN ($remaining attempts left).';
+          });
+        }
       }
     }
   }

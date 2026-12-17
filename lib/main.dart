@@ -45,8 +45,8 @@ class _MorningCafeAppState extends State<MorningCafeApp> with WidgetsBindingObse
     biometricEnabled: false,
     autoLockOnBackground: true,
   );
-  bool _isAuthenticated = true;
-  bool _checkingAuth = false;
+  bool _isAuthenticated = false;
+  bool _checkingAuth = true;
   bool _isAuthenticatingBiometric = false;
 
   @override
@@ -143,7 +143,7 @@ class _MorningCafeAppState extends State<MorningCafeApp> with WidgetsBindingObse
 
   @override
   Widget build(BuildContext context) {
-    final showLock = (_checkingAuth || !_isAuthenticated) && _authStatus.isLockEnabled;
+    final showLock = !_checkingAuth && !_isAuthenticated && _authStatus.isLockEnabled;
     return MaterialApp(
       title: 'Morning Cafe Business Manager',
       debugShowCheckedModeBanner: false,
@@ -151,8 +151,12 @@ class _MorningCafeAppState extends State<MorningCafeApp> with WidgetsBindingObse
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: _themeMode,
-      home: showLock
-          ? AppLockScreen(
+      home: _checkingAuth
+          ? const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            )
+          : showLock
+              ? AppLockScreen(
               hasPin: _authStatus.hasPin,
               biometricEnabled: _authStatus.biometricEnabled,
               onAuthenticateBiometric: _authenticateBiometric,
