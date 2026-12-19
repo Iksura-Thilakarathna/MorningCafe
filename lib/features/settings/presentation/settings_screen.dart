@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -31,6 +32,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     biometricEnabled: false,
     autoLockOnBackground: true,
   );
+  bool _lowStockAlertsEnabled = true;
   Map<String, int> _dbStats = {};
 
   @override
@@ -42,6 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadSettings() async {
     final db = await DatabaseHelper.instance.database;
     final authStatus = await _authService.getAuthStatus();
+    final lowStockEnabled = await LowStockAlertService.instance.isAlertsEnabled();
 
     final prodCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
     final ingCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM ingredients')) ?? 0;
@@ -51,6 +54,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) {
       setState(() {
         _authStatus = authStatus;
+        _lowStockAlertsEnabled = lowStockEnabled;
         _dbStats = {
           'Products': prodCount,
           'Ingredients': ingCount,
@@ -239,6 +243,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _authService.setAutoLockOnBackground(enabled);
     await _loadSettings();
     widget.onSecuritySettingsChanged?.call();
+  }
+
+  Future<void> _toggleLowStockAlerts(bool enabled) async {
+    if (enabled) {
+      await LowStockAlertService.instance.requestPermission();
+    }
+    await LowStockAlertService.instance.setAlertsEnabled(enabled);
+    await _loadSettings();
+  }
+
+  Future<void> _checkLowStockNow() async {
+    await LowStockAlertService.instance.requestPermission();
+    if (!mounted) return;
+    final items = await LowStockAlertService.instance.notifyIfLowStock(
+      context: context,
+      bypassSetting: true,
+      forcePopup: true,
+    );
+    if (items.isEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('All ingredient stock levels are currently above their minimum threshold.'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
   }
 
   @override
@@ -457,6 +487,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ],
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: Icon(Icons.notifications_active_outlined, color: isDark ? AppColors.highlightOrange : AppColors.warning),
+                  title: Text(
+                    'Low Stock Popup Alerts',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Show notification and popup when stock falls below minimum',
+                    style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+                  ),
+                  value: _lowStockAlertsEnabled,
+                  onChanged: _toggleLowStockAlerts,
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.notification_important_outlined, size: 18),
+                      label: const Text('Check Low Stock Now', style: TextStyle(fontWeight: FontWeight.bold)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: isDark ? AppColors.highlightOrange : AppColors.warning,
+                        side: BorderSide(
+                          color: (isDark ? AppColors.highlightOrange : AppColors.warning).withValues(alpha: 0.7),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                      ),
+                      onPressed: _checkLowStockNow,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),

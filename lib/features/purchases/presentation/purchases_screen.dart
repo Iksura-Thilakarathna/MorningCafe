@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../ingredients/data/ingredient_service.dart';
@@ -804,6 +805,13 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     if (confirmed == true) {
       await _purchaseService.cancelPurchase(purchaseId, 'Cancelled by user');
       _loadInitialData();
+      if (mounted) {
+        await LowStockAlertService.instance.notifyIfLowStock(
+          context: context,
+          requireStockHistory: true,
+          forcePopup: true,
+        );
+      }
     }
   }
 }

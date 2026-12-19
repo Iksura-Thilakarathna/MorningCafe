@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../ingredients/data/ingredient_service.dart';
@@ -64,8 +65,9 @@ class _WastageScreenState extends State<WastageScreen> with SingleTickerProvider
     setState(() => _isSaving = true);
     try {
       final dateStr = Formatters.date(_wastageDate);
+      final ingId = _selectedIngredientId!;
       await _wastageService.recordWastage(
-        ingredientId: _selectedIngredientId!,
+        ingredientId: ingId,
         quantity: qty,
         unit: _unit,
         reason: _selectedReason,
@@ -82,6 +84,11 @@ class _WastageScreenState extends State<WastageScreen> with SingleTickerProvider
         _isSaving = false;
         _loadData();
         _tabController.animateTo(1);
+        await LowStockAlertService.instance.notifyIfLowStock(
+          context: context,
+          onlyIngredientIds: {ingId},
+          forcePopup: true,
+        );
       }
     } catch (e) {
       if (mounted) {

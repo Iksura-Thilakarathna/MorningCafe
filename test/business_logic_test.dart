@@ -4,6 +4,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:morning_cafe/core/database/database_helper.dart';
 import 'package:morning_cafe/core/services/auth_service.dart';
 import 'package:morning_cafe/core/services/backup_service.dart';
+import 'package:morning_cafe/core/services/low_stock_alert_service.dart';
 import 'package:morning_cafe/features/finance/data/finance_service.dart';
 import 'package:morning_cafe/features/income_expense/data/income_expense_service.dart';
 import 'package:morning_cafe/features/ingredients/data/ingredient_service.dart';
@@ -1681,6 +1682,56 @@ void main() {
       final fin = await financeService.calculate('2026-12-17', '2026-12-17');
       expect(fin['sales_revenue'], closeTo(12 * 120.0 + 10 * 120.0, 0.001)); // 2,640
       expect(fin['cogs'], closeTo(389.0 + 600.0, 0.001)); // 989.00 exact!
+    });
+
+    // -------------------------------------------------------------
+    // Test 29: Low stock notification & popup detection logic
+    // -------------------------------------------------------------
+    test('29. Low stock alert service detects ingredients lower than min_stock_level and respects settings toggle', () async {
+      final alertService = LowStockAlertService();
+      expect(await alertService.isAlertsEnabled(), isTrue);
+
+      final ings = await ingredientService.getIngredients();
+      final sausagesId = ings.firstWhere((i) => i['name'] == 'Sausages')['id'] as int; // min_stock_level = 30
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int; // min_stock_level = 20
+
+      // Before any stock batches exist, requireStockHistory filters empty catalog items out
+      expect(await alertService.getLowStockIngredients(requireStockHistory: true), isEmpty);
+
+      // Stock 25 sausages (lower than min 30) and 20 buns (equal to min 20 -> NOT lower)
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+      await purchaseService.recordPurchase(
+        supplierName: 'Test Depot',
+        invoiceNumber: 'INV-ALERT-1',
+        purchaseDate: today,
+        items: [
+          {'ingredient_id': sausagesId, 'quantity': 25.0, 'unit': 'pieces', 'total_cost': 500.0, 'usable_duration_days': 5},
+          {'ingredient_id': bunsId, 'quantity': 20.0, 'unit': 'pieces', 'total_cost': 700.0, 'usable_duration_days': 3},
+        ],
+      );
+
+      final lowOnStartup = await alertService.getLowStockIngredients(requireStockHistory: true);
+      expect(lowOnStartup.length, equals(1));
+      expect(lowOnStartup.first['id'], equals(sausagesId));
+
+      // Sell 1 Single Sausage Bun -> buns drop from 20 to 19 (lower than min 20)
+      final prods = await productService.getProducts();
+      final ssbId = prods.firstWhere((p) => p['name'] == 'Single Sausage Bun')['id'] as int;
+      await salesService.recordDailySales(
+        saleDate: today,
+        productQuantities: {ssbId: 1},
+      );
+
+      final lowAfterSale = await alertService.notifyIfLowStock(
+        onlyIngredientIds: {sausagesId, bunsId},
+        forcePopup: true,
+      );
+      expect(lowAfterSale.map((e) => e['id']).toSet(), equals({sausagesId, bunsId}));
+
+      // Disabling alerts stops automatic notifications unless bypassed manually
+      await alertService.setAlertsEnabled(false);
+      expect(await alertService.isAlertsEnabled(), isFalse);
+      expect(await alertService.notifyIfLowStock(onlyIngredientIds: {sausagesId}), isEmpty);
     });
   });
 }

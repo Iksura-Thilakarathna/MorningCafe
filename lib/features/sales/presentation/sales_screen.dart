@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../products/data/product_service.dart';
@@ -275,6 +276,7 @@ class _SalesScreenState extends State<SalesScreen> {
       }
 
       if (mounted) {
+        final consumedIngIds = _expectedUsageList.map((e) => e['ingredient_id'] as int).toSet();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -287,6 +289,13 @@ class _SalesScreenState extends State<SalesScreen> {
         );
         setState(() => _isSaving = false);
         await _loadProducts(showLoader: false, loadSavedForDate: true);
+        if (mounted && consumedIngIds.isNotEmpty) {
+          await LowStockAlertService.instance.notifyIfLowStock(
+            context: context,
+            onlyIngredientIds: consumedIngIds,
+            forcePopup: true,
+          );
+        }
       }
     } catch (e) {
       if (mounted) {

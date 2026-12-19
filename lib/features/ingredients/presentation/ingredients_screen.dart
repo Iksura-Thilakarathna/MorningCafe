@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../data/ingredient_service.dart';
@@ -109,9 +110,11 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                   final minStock = Formatters.parseDouble(minCtrl.text);
                   final days = daysCtrl.text.isNotEmpty ? Formatters.parseInt(daysCtrl.text) : null;
 
+                  int targetId;
                   if (isEdit) {
+                    targetId = ingredient['id'] as int;
                     await _ingredientService.updateIngredient(
-                      id: ingredient['id'] as int,
+                      id: targetId,
                       name: name,
                       measurementUnit: selectedUnit,
                       minStockLevel: minStock,
@@ -119,7 +122,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                       defaultStorageInfo: storageCtrl.text.trim(),
                     );
                   } else {
-                    await _ingredientService.createIngredient(
+                    targetId = await _ingredientService.createIngredient(
                       name: name,
                       measurementUnit: selectedUnit,
                       minStockLevel: minStock,
@@ -127,8 +130,16 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                       defaultStorageInfo: storageCtrl.text.trim(),
                     );
                   }
-                  Navigator.pop(ctx);
+                  if (ctx.mounted) Navigator.pop(ctx);
                   _loadIngredients();
+                  if (mounted && minStock > 0) {
+                    await LowStockAlertService.instance.notifyIfLowStock(
+                      context: context,
+                      onlyIngredientIds: {targetId},
+                      requireStockHistory: true,
+                      forcePopup: true,
+                    );
+                  }
                 },
               ),
             ],

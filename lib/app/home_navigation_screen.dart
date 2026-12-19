@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import '../../core/theme/app_theme.dart';
+import '../core/services/low_stock_alert_service.dart';
+import '../core/theme/app_theme.dart';
 import '../../features/dashboard/presentation/dashboard_screen.dart';
 import '../../features/finance/presentation/finance_screen.dart';
 import '../../features/inventory/presentation/inventory_screen.dart';
@@ -27,6 +28,19 @@ class HomeNavigationScreen extends StatefulWidget {
 class _HomeNavigationScreenState extends State<HomeNavigationScreen> {
   int _currentIndex = 0;
   final Set<int> _loadedTabs = {0};
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await LowStockAlertService.instance.requestPermission();
+      if (!mounted) return;
+      await LowStockAlertService.instance.notifyIfLowStock(
+        context: context,
+        requireStockHistory: true,
+      );
+    });
+  }
 
   void _onTabSelected(int idx) {
     setState(() {
