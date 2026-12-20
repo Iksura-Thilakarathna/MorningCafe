@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import 'app/home_navigation_screen.dart';
 import 'core/database/database_helper.dart';
 import 'core/services/auth_service.dart';
+import 'core/services/feedback_service.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/presentation/app_lock_screen.dart';
 
@@ -76,6 +77,7 @@ class _MorningCafeAppState extends State<MorningCafeApp> with WidgetsBindingObse
   }
 
   Future<void> _loadSettingsAndCheckAuth() async {
+    final minDelay = Future<void>.delayed(const Duration(milliseconds: 550));
     final db = await DatabaseHelper.instance.database;
 
     // Load theme
@@ -92,6 +94,8 @@ class _MorningCafeAppState extends State<MorningCafeApp> with WidgetsBindingObse
     }
 
     final status = await _authService.getAuthStatus();
+    await FeedbackService.instance.init();
+    await minDelay;
 
     if (mounted) {
       setState(() {
@@ -152,37 +156,76 @@ class _MorningCafeAppState extends State<MorningCafeApp> with WidgetsBindingObse
       darkTheme: AppTheme.darkTheme,
       themeMode: _themeMode,
       home: _checkingAuth
-          ? Scaffold(
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: AppColors.borderLight, width: 1.5),
-                      ),
-                      padding: const EdgeInsets.all(6),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
-                        child: Image.asset(
-                          'assets/images/logo.png',
-                          width: 112,
-                          height: 112,
-                          fit: BoxFit.contain,
+          ? Builder(
+              builder: (ctx) {
+                final isDark = Theme.of(ctx).brightness == Brightness.dark;
+                return Scaffold(
+                  backgroundColor: isDark ? AppColors.backgroundDark : AppColors.backgroundLight,
+                  body: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (!isDark)
+                        Image.asset(
+                          'assets/images/splash_pattern.png',
+                          fit: BoxFit.cover,
+                        ),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            center: const Alignment(0, -0.1),
+                            radius: 0.72,
+                            colors: isDark
+                                ? const [Color(0x38D97706), Color(0xFF140D09)]
+                                : const [Color(0xF5FAF7F2), Color(0x10FAF7F2)],
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2.5),
-                    ),
-                  ],
-                ),
-              ),
+                      SafeArea(
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 28),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Image.asset(
+                                  isDark
+                                      ? 'assets/images/logo_emblem_dark.png'
+                                      : 'assets/images/logo_emblem.png',
+                                  width: 185,
+                                  height: 185,
+                                  fit: BoxFit.contain,
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  'The Home of Hot & Juicy\nSausage Buns...',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.38,
+                                    fontWeight: FontWeight.w500,
+                                    color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                                  ),
+                                ),
+                                const SizedBox(height: 30),
+                                SizedBox(
+                                  width: 28,
+                                  height: 28,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.8,
+                                    color: isDark ? AppColors.highlightYellow : AppColors.accentGold,
+                                    backgroundColor: (isDark ? AppColors.highlightYellow : AppColors.accentGold)
+                                        .withValues(alpha: 0.18),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             )
           : showLock
               ? AppLockScreen(

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/theme/app_theme.dart';
 
 class AppLockScreen extends StatefulWidget {
@@ -91,8 +92,11 @@ class _AppLockScreenState extends State<AppLockScreen> {
     if (!mounted) return;
     setState(() => _biometricBusy = false);
     if (success) {
+      await FeedbackService.instance.loginSuccess();
+      if (!mounted) return;
       widget.onUnlocked();
     } else if (!widget.hasPin) {
+      FeedbackService.instance.errorAlert();
       setState(() {
         _errorText = 'Fingerprint cancelled or not recognized. Tap to retry.';
       });
@@ -101,6 +105,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
 
   void _onDigitPressed(String digit) async {
     if (_isVerifying || _isLockedOut || _pin.length >= 4) return;
+    FeedbackService.instance.keyTap(withSound: true);
     setState(() {
       _errorText = null;
       _pin += digit;
@@ -113,8 +118,11 @@ class _AppLockScreenState extends State<AppLockScreen> {
       if (ok) {
         _failedAttempts = 0;
         _lockedUntil = null;
+        await FeedbackService.instance.loginSuccess();
+        if (!mounted) return;
         widget.onUnlocked();
       } else {
+        FeedbackService.instance.errorAlert();
         _failedAttempts++;
         if (_failedAttempts >= _maxFailedAttempts) {
           _startCooldown();
@@ -137,6 +145,7 @@ class _AppLockScreenState extends State<AppLockScreen> {
 
   void _onBackspace() {
     if (_isVerifying || _pin.isEmpty) return;
+    FeedbackService.instance.keyTap(withSound: true);
     setState(() {
       _errorText = null;
       _pin = _pin.substring(0, _pin.length - 1);
@@ -145,151 +154,220 @@ class _AppLockScreenState extends State<AppLockScreen> {
 
   void _onClear() {
     if (_isVerifying) return;
+    FeedbackService.instance.keyTap(withSound: true);
     setState(() {
       _errorText = null;
       _pin = '';
     });
   }
 
+  void _showForgotPinDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (dlgCtx) {
+        final isDark = Theme.of(dlgCtx).brightness == Brightness.dark;
+        final accent = isDark ? AppColors.highlightYellow : AppColors.primary;
+        return AlertDialog(
+          title: const Text('Forgot 4-Digit PIN?'),
+          content: Text(
+            widget.biometricEnabled
+                ? 'You can unlock the app using your fingerprint, then change or remove the PIN inside Settings.'
+                : 'PIN hashes are securely salted on-device and cannot be viewed in plaintext. You can clear app data in Android Settings only if you have a JSON backup saved.',
+          ),
+          actions: [
+            if (widget.biometricEnabled)
+              TextButton.icon(
+                icon: Icon(Icons.fingerprint, color: accent),
+                label: Text('Use Fingerprint', style: TextStyle(color: accent, fontWeight: FontWeight.bold)),
+                onPressed: () {
+                  Navigator.pop(dlgCtx);
+                  _triggerBiometric();
+                },
+              ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: accent,
+                foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
+              ),
+              onPressed: () => Navigator.pop(dlgCtx),
+              child: const Text('OK', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
-    final textColor = isDark ? AppColors.textDark : AppColors.darkText;
-    final subtextColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+    final accentColor = isDark ? AppColors.accentGold : AppColors.primary;
+    final textColor = isDark ? const Color(0xFFF5E9DA) : AppColors.darkText;
+    final subtextColor = isDark ? const Color(0xFFCBB8A6) : AppColors.secondaryText;
 
     return Scaffold(
       backgroundColor: isDark ? AppColors.backgroundDark : AppColors.backgroundLight,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minWidth: (constraints.maxWidth - 48).clamp(0.0, double.infinity),
-                  minHeight: (constraints.maxHeight - 40).clamp(0.0, double.infinity),
-                ),
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Container(
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: isDark ? AppColors.borderDark : AppColors.borderLight,
-                            width: 1.5,
-                          ),
-                        ),
-                        padding: const EdgeInsets.all(6),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: Image.asset(
-                            'assets/images/logo.png',
-                            width: widget.hasPin ? 84 : 124,
-                            height: widget.hasPin ? 84 : 124,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (!isDark)
+            Image.asset(
+              'assets/images/splash_pattern.png',
+              fit: BoxFit.cover,
+            ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(0, -0.58),
+                radius: 0.55,
+                colors: isDark
+                    ? const [Color(0x40D97706), Color(0x00140D09)]
+                    : const [Color(0xE8FAF7F2), Color(0x30FAF7F2)],
+              ),
+            ),
+          ),
+          SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: (constraints.maxWidth - 48).clamp(0.0, double.infinity),
+                      minHeight: (constraints.maxHeight - 32).clamp(0.0, double.infinity),
+                    ),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Image.asset(
+                            isDark
+                                ? 'assets/images/logo_emblem_dark.png'
+                                : 'assets/images/logo_emblem.png',
+                            width: widget.hasPin ? 132 : 176,
+                            height: widget.hasPin ? 132 : 176,
                             fit: BoxFit.contain,
                             alignment: Alignment.center,
                           ),
-                        ),
-                      ),
-                const SizedBox(height: 16),
-                Text(
-                  'Morning Cafe',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 20,
-                    color: accentColor,
-                    letterSpacing: 0.4,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  widget.hasPin ? 'Enter 4-digit PIN to unlock' : 'Authenticate to access business records',
-                  style: TextStyle(fontSize: 13, color: subtextColor),
-                ),
-                if (widget.hasPin) ...[
-                  const SizedBox(height: 22),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: List.generate(4, (i) {
-                      final filled = i < _pin.length;
-                      final hasErr = _errorText != null;
-                      return Container(
-                        width: 18,
-                        height: 18,
-                        margin: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: filled
-                              ? accentColor
-                              : Colors.transparent,
-                          border: Border.all(
-                            color: hasErr
-                                ? (isDark ? AppColors.highlightRed : AppColors.danger)
-                                : (filled ? accentColor : subtextColor),
-                            width: 2,
+                          const SizedBox(height: 10),
+                          Text(
+                            'Morning Cafe',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 21,
+                              color: isDark ? const Color(0xFFE5A328) : AppColors.primary,
+                              letterSpacing: 0.4,
+                            ),
                           ),
-                        ),
-                      );
-                    }),
-                  ),
-                ],
-                if (_errorText != null) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    _errorText!,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: isDark ? AppColors.highlightRed : AppColors.danger,
-                    ),
-                  ),
-                ] else
-                  const SizedBox(height: 28),
-                if (widget.hasPin) ...[
-                  _buildKeypad(isDark, accentColor, textColor, subtextColor),
-                  if (widget.biometricEnabled) ...[
-                    const SizedBox(height: 14),
-                    TextButton.icon(
-                      icon: Icon(Icons.fingerprint, color: accentColor, size: 22),
-                      label: Text(
-                        'Unlock with Fingerprint',
-                        style: TextStyle(color: accentColor, fontWeight: FontWeight.bold),
+                          const SizedBox(height: 3),
+                          Text(
+                            widget.hasPin ? 'Enter 4-digit PIN to unlock' : 'Authenticate to access business records',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 13, color: subtextColor),
+                          ),
+                          if (widget.hasPin) ...[
+                            const SizedBox(height: 18),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: List.generate(4, (i) {
+                                final filled = i < _pin.length;
+                                final hasErr = _errorText != null;
+                                return Container(
+                                  width: 14,
+                                  height: 14,
+                                  margin: const EdgeInsets.symmetric(horizontal: 8),
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: filled ? const Color(0xFFE5A328) : Colors.transparent,
+                                    border: Border.all(
+                                      color: hasErr
+                                          ? (isDark ? AppColors.highlightRed : AppColors.danger)
+                                          : (filled
+                                              ? const Color(0xFFE5A328)
+                                              : (isDark ? const Color(0xFF6B5344) : AppColors.secondaryText)),
+                                      width: 1.8,
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ),
+                          ],
+                          if (_errorText != null) ...[
+                            const SizedBox(height: 12),
+                            Text(
+                              _errorText!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: isDark ? AppColors.highlightRed : AppColors.danger,
+                              ),
+                            ),
+                          ] else
+                            const SizedBox(height: 22),
+                          if (widget.hasPin) ...[
+                            _buildKeypad(isDark, accentColor, textColor, subtextColor),
+                            const SizedBox(height: 12),
+                            TextButton(
+                              onPressed: _showForgotPinDialog,
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: Text(
+                                'Forgot PIN?',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: subtextColor,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            if (widget.biometricEnabled) ...[
+                              const SizedBox(height: 12),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(32),
+                                onTap: _biometricBusy ? null : _triggerBiometric,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Icon(
+                                    Icons.fingerprint,
+                                    size: 40,
+                                    color: _biometricBusy ? accentColor : subtextColor,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ] else if (widget.biometricEnabled) ...[
+                            const SizedBox(height: 8),
+                            ElevatedButton.icon(
+                              icon: Icon(
+                                Icons.fingerprint,
+                                size: 24,
+                                color: isDark ? const Color(0xFF160E0A) : Colors.white,
+                              ),
+                              label: Text(_biometricBusy ? 'Checking...' : 'Unlock with Fingerprint'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+                                foregroundColor: isDark ? const Color(0xFF160E0A) : Colors.white,
+                                padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              ),
+                              onPressed: _biometricBusy ? null : _triggerBiometric,
+                            ),
+                          ],
+                        ],
                       ),
-                      onPressed: _biometricBusy ? null : _triggerBiometric,
                     ),
-                  ],
-                ] else if (widget.biometricEnabled) ...[
-                  const SizedBox(height: 8),
-                  ElevatedButton.icon(
-                    icon: Icon(
-                      Icons.fingerprint,
-                      size: 24,
-                      color: isDark ? const Color(0xFF160E0A) : Colors.white,
-                    ),
-                    label: Text(_biometricBusy ? 'Checking...' : 'Unlock with Fingerprint'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: accentColor,
-                      foregroundColor: isDark ? const Color(0xFF160E0A) : Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    ),
-                    onPressed: _biometricBusy ? null : _triggerBiometric,
                   ),
-                ],
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -302,37 +380,33 @@ class _AppLockScreenState extends State<AppLockScreen> {
     ];
 
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 280),
+      constraints: const BoxConstraints(maxWidth: 276),
       child: Column(
         children: [
           for (final row in rows)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: row.map((d) => _buildDigitButton(d, isDark, textColor)).toList(),
               ),
             ),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              _buildActionKey(
-                icon: widget.biometricEnabled && _pin.isEmpty ? Icons.fingerprint : Icons.clear_all,
-                color: widget.biometricEnabled && _pin.isEmpty ? accentColor : subtextColor,
-                tooltip: widget.biometricEnabled && _pin.isEmpty ? 'Fingerprint' : 'Clear',
-                onTap: () {
-                  if (widget.biometricEnabled && _pin.isEmpty) {
-                    _triggerBiometric();
-                  } else {
-                    _onClear();
-                  }
-                },
+              _buildActionButton(
+                icon: Icons.close_rounded,
+                color: const Color(0xFFE5A328),
+                tooltip: 'Clear',
+                isDark: isDark,
+                onTap: _onClear,
               ),
               _buildDigitButton('0', isDark, textColor),
-              _buildActionKey(
+              _buildActionButton(
                 icon: Icons.backspace_outlined,
-                color: subtextColor,
+                color: const Color(0xFFE5A328),
                 tooltip: 'Backspace',
+                isDark: isDark,
                 onTap: _onBackspace,
               ),
             ],
@@ -344,40 +418,53 @@ class _AppLockScreenState extends State<AppLockScreen> {
 
   Widget _buildDigitButton(String digit, bool isDark, Color textColor) {
     return SizedBox(
-      width: 68,
-      height: 58,
+      width: 82,
+      height: 54,
       child: OutlinedButton(
         style: OutlinedButton.styleFrom(
-          backgroundColor: isDark ? AppColors.cardDark : AppColors.cardLight,
+          backgroundColor: isDark ? const Color(0xFF1D130D) : AppColors.cardLight,
           foregroundColor: textColor,
-          side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight, width: 1.2),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          side: BorderSide(
+            color: isDark ? const Color(0xFF3E291D) : AppColors.borderLight,
+            width: 1.2,
+          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           padding: EdgeInsets.zero,
         ),
         onPressed: _isVerifying ? null : () => _onDigitPressed(digit),
         child: Text(
           digit,
-          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: textColor),
+          style: TextStyle(fontSize: 21, fontWeight: FontWeight.w500, color: textColor),
         ),
       ),
     );
   }
 
-  Widget _buildActionKey({
+  Widget _buildActionButton({
     required IconData icon,
     required Color color,
     required String tooltip,
+    required bool isDark,
     required VoidCallback onTap,
   }) {
     return SizedBox(
-      width: 68,
-      height: 58,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
+      width: 82,
+      height: 54,
+      child: OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          backgroundColor: isDark ? const Color(0xFF1D130D) : AppColors.cardLight,
+          foregroundColor: color,
+          side: BorderSide(
+            color: isDark ? const Color(0xFF3E291D) : AppColors.borderLight,
+            width: 1.2,
+          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          padding: EdgeInsets.zero,
+        ),
+        onPressed: onTap,
         child: Tooltip(
           message: tooltip,
-          child: Icon(icon, size: 26, color: color),
+          child: Icon(icon, size: 22, color: color),
         ),
       ),
     );
