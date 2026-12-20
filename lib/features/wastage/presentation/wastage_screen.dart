@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
@@ -76,6 +77,7 @@ class _WastageScreenState extends State<WastageScreen> with SingleTickerProvider
       );
 
       if (mounted) {
+        FeedbackService.instance.actionSuccess();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Stock wastage recorded successfully!'), backgroundColor: AppColors.success),
         );
@@ -92,6 +94,7 @@ class _WastageScreenState extends State<WastageScreen> with SingleTickerProvider
       }
     } catch (e) {
       if (mounted) {
+        FeedbackService.instance.errorAlert();
         setState(() => _isSaving = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.danger),

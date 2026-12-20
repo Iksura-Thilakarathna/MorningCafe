@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
@@ -148,9 +149,12 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   void _updateQuantity(int productId, int delta) {
+    final current = _quantities[productId] ?? 0;
+    final updated = (current + delta).clamp(0, 9999);
+    if (updated != current) {
+      FeedbackService.instance.selectionClick();
+    }
     setState(() {
-      final current = _quantities[productId] ?? 0;
-      final updated = (current + delta).clamp(0, 9999);
       _quantities[productId] = updated;
       _recomputeExpectedUsageSync();
     });
@@ -276,6 +280,7 @@ class _SalesScreenState extends State<SalesScreen> {
       }
 
       if (mounted) {
+        FeedbackService.instance.saleSuccess();
         final consumedIngIds = _expectedUsageList.map((e) => e['ingredient_id'] as int).toSet();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -299,6 +304,7 @@ class _SalesScreenState extends State<SalesScreen> {
       }
     } catch (e) {
       if (mounted) {
+        FeedbackService.instance.errorAlert();
         setState(() => _isSaving = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.danger),

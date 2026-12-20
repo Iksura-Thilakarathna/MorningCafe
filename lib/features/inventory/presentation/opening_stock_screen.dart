@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../ingredients/data/ingredient_service.dart';
@@ -109,6 +110,7 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
       );
 
       if (mounted) {
+        FeedbackService.instance.stockAdded();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Opening stock batch saved successfully!'), backgroundColor: AppColors.success),
         );
@@ -116,6 +118,7 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
       }
     } catch (e) {
       if (mounted) {
+        FeedbackService.instance.errorAlert();
         setState(() => _isSaving = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.danger),

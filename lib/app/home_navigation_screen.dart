@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/services/feedback_service.dart';
 import '../core/services/low_stock_alert_service.dart';
 import '../core/theme/app_theme.dart';
 import '../../features/dashboard/presentation/dashboard_screen.dart';
@@ -43,6 +44,9 @@ class _HomeNavigationScreenState extends State<HomeNavigationScreen> {
   }
 
   void _onTabSelected(int idx) {
+    if (_currentIndex != idx) {
+      FeedbackService.instance.selectionClick();
+    }
     setState(() {
       _currentIndex = idx;
       _loadedTabs.add(idx);

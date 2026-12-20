@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../data/product_service.dart';
@@ -104,9 +105,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       description: descCtrl.text.trim(),
                     );
                   }
+                  FeedbackService.instance.actionSuccess();
                   Navigator.pop(ctx);
                   _loadProducts();
                 } catch (e) {
+                  FeedbackService.instance.errorAlert();
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.danger),
                   );

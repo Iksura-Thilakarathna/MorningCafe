@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
@@ -113,6 +114,7 @@ class _StockReconciliationScreenState extends State<StockReconciliationScreen> {
       );
 
       if (mounted) {
+        FeedbackService.instance.stockAdded();
         final countedIds = counts.map((c) => c['ingredient_id'] as int).toSet();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Stock count reconciled successfully!'), backgroundColor: AppColors.success),

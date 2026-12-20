@@ -4,6 +4,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:morning_cafe/core/database/database_helper.dart';
 import 'package:morning_cafe/core/services/auth_service.dart';
 import 'package:morning_cafe/core/services/backup_service.dart';
+import 'package:morning_cafe/core/services/feedback_service.dart';
 import 'package:morning_cafe/core/services/low_stock_alert_service.dart';
 import 'package:morning_cafe/features/finance/data/finance_service.dart';
 import 'package:morning_cafe/features/income_expense/data/income_expense_service.dart';
@@ -1732,6 +1733,38 @@ void main() {
       await alertService.setAlertsEnabled(false);
       expect(await alertService.isAlertsEnabled(), isFalse);
       expect(await alertService.notifyIfLowStock(onlyIngredientIds: {sausagesId}), isEmpty);
+    });
+
+    test('30. FeedbackService persists sound and haptic settings and triggers safely', () async {
+      final feedbackService = FeedbackService();
+      await feedbackService.init();
+
+      expect(await feedbackService.isSoundEnabled(), isTrue);
+      expect(await feedbackService.isHapticEnabled(), isTrue);
+
+      await feedbackService.saleSuccess();
+      await feedbackService.loginSuccess();
+      await feedbackService.stockAdded();
+      await feedbackService.actionSuccess();
+      await feedbackService.warningAlert();
+      await feedbackService.keyTap(withSound: true);
+      await feedbackService.selectionClick();
+
+      await feedbackService.setSoundEnabled(false);
+      await feedbackService.setHapticEnabled(false);
+      expect(await feedbackService.isSoundEnabled(), isFalse);
+      expect(await feedbackService.isHapticEnabled(), isFalse);
+
+      // Re-reading from a fresh FeedbackService instance reads persisted SQLite settings
+      final reloaded = FeedbackService();
+      await reloaded.init();
+      expect(reloaded.soundEnabledSync, isFalse);
+      expect(reloaded.hapticEnabledSync, isFalse);
+
+      await reloaded.setSoundEnabled(true);
+      await reloaded.setHapticEnabled(true);
+      expect(await reloaded.isSoundEnabled(), isTrue);
+      expect(await reloaded.isHapticEnabled(), isTrue);
     });
   });
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../ingredients/data/ingredient_service.dart';
@@ -213,6 +214,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
                             effectiveFrom: Formatters.date(effectiveDate),
                             notes: 'Updated recipe for $productName',
                           );
+                          FeedbackService.instance.actionSuccess();
                           if (ctx.mounted) {
                             Navigator.pop(ctx);
                           }

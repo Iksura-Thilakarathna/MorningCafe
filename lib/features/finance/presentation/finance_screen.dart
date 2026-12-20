@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 import '../../income_expense/data/income_expense_service.dart';
@@ -145,6 +146,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                             paymentStatus: status,
                             notes: notesCtrl.text.trim(),
                           );
+                          FeedbackService.instance.actionSuccess();
                           Navigator.pop(ctx);
                           _loadData();
                         },
@@ -239,6 +241,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                             paymentStatus: status,
                             notes: notesCtrl.text.trim(),
                           );
+                          FeedbackService.instance.actionSuccess();
                           Navigator.pop(ctx);
                           _loadData();
                         },

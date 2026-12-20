@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
@@ -131,6 +132,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                     );
                   }
                   if (ctx.mounted) Navigator.pop(ctx);
+                  FeedbackService.instance.actionSuccess();
                   _loadIngredients();
                   if (mounted && minStock > 0) {
                     await LowStockAlertService.instance.notifyIfLowStock(

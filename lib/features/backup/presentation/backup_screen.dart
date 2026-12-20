@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/services/backup_service.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
 
@@ -34,6 +35,7 @@ class _BackupScreenState extends State<BackupScreen> {
     try {
       final path = await _backupService.createBackupFile();
       if (mounted) {
+        FeedbackService.instance.actionSuccess();
         setState(() {
           _createdBackupPath = path;
           _isProcessing = false;
@@ -45,6 +47,7 @@ class _BackupScreenState extends State<BackupScreen> {
       }
     } catch (e) {
       if (mounted) {
+        FeedbackService.instance.errorAlert();
         setState(() => _isProcessing = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Backup failed: $e'), backgroundColor: AppColors.danger),
@@ -116,11 +119,13 @@ class _BackupScreenState extends State<BackupScreen> {
 
                 try {
                   await _backupService.restoreFromBackup(text);
+                  FeedbackService.instance.actionSuccess();
                   Navigator.pop(ctx);
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Database restored successfully!'), backgroundColor: AppColors.success),
                   );
                 } catch (e) {
+                  FeedbackService.instance.errorAlert();
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text('Restore failed: $e'), backgroundColor: AppColors.danger),
                   );

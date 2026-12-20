@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
@@ -170,6 +171,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
       );
 
       if (mounted) {
+        FeedbackService.instance.stockAdded();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Purchase and stock batches created successfully!'), backgroundColor: AppColors.success),
         );
@@ -183,6 +185,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
       }
     } catch (e) {
       if (mounted) {
+        FeedbackService.instance.errorAlert();
         setState(() => _isSaving = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.danger),
@@ -289,7 +292,10 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
               TextButton.icon(
                 icon: const Icon(Icons.add, size: 16),
                 label: const Text('Add Item'),
-                onPressed: _addItemRow,
+                onPressed: () {
+                  FeedbackService.instance.selectionClick();
+                  _addItemRow();
+                },
               ),
             ],
           ),

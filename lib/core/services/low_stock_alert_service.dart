@@ -6,6 +6,7 @@ import '../../features/purchases/presentation/purchases_screen.dart';
 import '../database/database_helper.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import 'feedback_service.dart';
 
 class LowStockAlertService {
   static final LowStockAlertService instance = LowStockAlertService();
@@ -156,6 +157,7 @@ class LowStockAlertService {
 
     if (context != null && context.mounted && !_dialogShowing) {
       _dialogShowing = true;
+      FeedbackService.instance.warningAlert();
       try {
         await showLowStockPopupDialog(
           context,

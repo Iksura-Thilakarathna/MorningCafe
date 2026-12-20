@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/auth_service.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
 
@@ -33,6 +34,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     autoLockOnBackground: true,
   );
   bool _lowStockAlertsEnabled = true;
+  bool _soundEnabled = true;
+  bool _hapticEnabled = true;
   Map<String, int> _dbStats = {};
 
   @override
@@ -45,6 +48,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final db = await DatabaseHelper.instance.database;
     final authStatus = await _authService.getAuthStatus();
     final lowStockEnabled = await LowStockAlertService.instance.isAlertsEnabled();
+    final soundEnabled = await FeedbackService.instance.isSoundEnabled();
+    final hapticEnabled = await FeedbackService.instance.isHapticEnabled();
 
     final prodCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM products')) ?? 0;
     final ingCount = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM ingredients')) ?? 0;
@@ -55,6 +60,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _authStatus = authStatus;
         _lowStockAlertsEnabled = lowStockEnabled;
+        _soundEnabled = soundEnabled;
+        _hapticEnabled = hapticEnabled;
         _dbStats = {
           'Products': prodCount,
           'Ingredients': ingCount,
@@ -141,6 +148,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (current == null || !mounted) return;
       final ok = await _authService.verifyPin(current);
       if (!ok) {
+        FeedbackService.instance.errorAlert();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('Incorrect current PIN.'), backgroundColor: AppColors.danger),
@@ -164,6 +172,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (confirmPin == null || !mounted) return;
 
     if (firstPin != confirmPin) {
+      FeedbackService.instance.errorAlert();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('PINs did not match. Please try again.'), backgroundColor: AppColors.danger),
       );
@@ -173,6 +182,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _authService.setPin(firstPin);
     await _loadSettings();
     widget.onSecuritySettingsChanged?.call();
+    FeedbackService.instance.actionSuccess();
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -189,6 +199,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (current == null || !mounted) return;
     final ok = await _authService.verifyPin(current);
     if (!ok) {
+      FeedbackService.instance.errorAlert();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Incorrect PIN.'), backgroundColor: AppColors.danger),
@@ -200,6 +211,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _authService.removePin();
     await _loadSettings();
     widget.onSecuritySettingsChanged?.call();
+    FeedbackService.instance.actionSuccess();
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -237,12 +249,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _authService.setBiometricEnabled(enabled);
     await _loadSettings();
     widget.onSecuritySettingsChanged?.call();
+    if (enabled) {
+      FeedbackService.instance.actionSuccess();
+    }
   }
 
   Future<void> _toggleAutoLock(bool enabled) async {
     await _authService.setAutoLockOnBackground(enabled);
     await _loadSettings();
     widget.onSecuritySettingsChanged?.call();
+  }
+
+  Future<void> _toggleSoundEffects(bool enabled) async {
+    await FeedbackService.instance.setSoundEnabled(enabled);
+    await _loadSettings();
+    if (enabled) {
+      FeedbackService.instance.actionSuccess();
+    }
+  }
+
+  Future<void> _toggleHapticFeedback(bool enabled) async {
+    await FeedbackService.instance.setHapticEnabled(enabled);
+    await _loadSettings();
+    if (enabled) {
+      FeedbackService.instance.selectionClick();
+    }
   }
 
   Future<void> _toggleLowStockAlerts(bool enabled) async {
@@ -487,6 +518,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ],
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: Icon(Icons.volume_up_outlined, color: isDark ? AppColors.highlightYellow : AppColors.primary),
+                  title: Text(
+                    'Sound Effects',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Play chimes on sales saved, stock added, unlock, and alerts',
+                    style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+                  ),
+                  value: _soundEnabled,
+                  onChanged: _toggleSoundEffects,
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: Icon(Icons.vibration_outlined, color: isDark ? AppColors.highlightYellow : AppColors.primary),
+                  title: Text(
+                    'Haptic Feedback',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Tactile vibrations on unlock, sales, stock updates, and keypad',
+                    style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+                  ),
+                  value: _hapticEnabled,
+                  onChanged: _toggleHapticFeedback,
+                ),
                 const Divider(height: 1),
                 SwitchListTile(
                   secondary: Icon(Icons.notifications_active_outlined, color: isDark ? AppColors.highlightOrange : AppColors.warning),
