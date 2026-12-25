@@ -23,6 +23,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
   List<Map<String, dynamic>> _incomeList = [];
   List<Map<String, dynamic>> _expenseList = [];
   Map<String, dynamic>? _cashFlowData;
+  String _cashFlowFilter = 'This Week';
   bool _isLoading = true;
   int _loadSequence = 0;
 
@@ -34,10 +35,31 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
   }
 
   @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant FinanceScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.isActive && widget.isActive) {
       _loadData(showLoader: false);
+    }
+  }
+
+  (String, String) _getDateRangeForFilter() {
+    final now = DateTime.now();
+    final today = Formatters.date(now);
+    switch (_cashFlowFilter) {
+      case 'Today':
+        return (today, today);
+      case 'Last 7 Days':
+        return (Formatters.date(now.subtract(const Duration(days: 6))), today);
+      case 'This Week':
+      default:
+        final startOfWeek = now.subtract(Duration(days: now.weekday - 1));
+        return (Formatters.date(startOfWeek), today);
     }
   }
 
@@ -46,10 +68,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     if (showLoader || _cashFlowData == null) {
       setState(() => _isLoading = true);
     }
-    final now = DateTime.now();
-    final startOfWeek = now.subtract(Duration(days: now.weekday - 1));
-    final sDate = Formatters.date(startOfWeek);
-    final eDate = Formatters.date(now);
+    final (sDate, eDate) = _getDateRangeForFilter();
 
     final results = await Future.wait([
       _incomeExpenseService.getIncomeList(),
@@ -67,13 +86,23 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     }
   }
 
-  void _showAddIncomeModal() {
-    final descCtrl = TextEditingController();
-    final amtCtrl = TextEditingController();
-    final notesCtrl = TextEditingController();
-    String category = AppConstants.incomeCategories.first;
-    String status = 'received';
-    DateTime txDate = DateTime.now();
+  void _showAddOrEditIncomeModal([Map<String, dynamic>? existing]) {
+    final isEdit = existing != null;
+    final descCtrl = TextEditingController(text: existing?['description'] as String? ?? '');
+    final amtCtrl = TextEditingController(
+      text: existing != null ? (existing['amount'] as num).toString() : '',
+    );
+    final notesCtrl = TextEditingController(text: existing?['notes'] as String? ?? '');
+
+    final categories = List<String>.from(AppConstants.incomeCategories);
+    String category = existing?['category'] as String? ?? categories.first;
+    if (!categories.contains(category)) {
+      categories.insert(0, category);
+    }
+    String status = existing?['payment_status'] as String? ?? 'received';
+    DateTime txDate = existing != null
+        ? (DateTime.tryParse(existing['transaction_date'] as String? ?? '') ?? DateTime.now())
+        : DateTime.now();
 
     showModalBottomSheet(
       context: context,
@@ -94,12 +123,34 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Add Additional Income', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    Text(
+                      isEdit ? 'Edit Additional Income' : 'Add Additional Income',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
                     const SizedBox(height: 14),
+                    InkWell(
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: txDate,
+                          firstDate: DateTime(2025),
+                          lastDate: DateTime.now().add(const Duration(days: 1)),
+                        );
+                        if (picked != null) setModalState(() => txDate = picked);
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(labelText: 'Date'),
+                        child: Text(
+                          Formatters.displayDate(Formatters.date(txDate)),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       value: category,
                       decoration: const InputDecoration(labelText: 'Income Category'),
-                      items: AppConstants.incomeCategories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                      items: categories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
                       onChanged: (v) => setModalState(() => category = v!),
                     ),
                     const SizedBox(height: 12),
@@ -133,21 +184,40 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                       width: double.infinity,
                       height: 46,
                       child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(backgroundColor: AppColors.success),
-                        child: const Text('Save Income', style: TextStyle(fontWeight: FontWeight.bold)),
+                        style: ElevatedButton.styleFrom(backgroundColor: AppColors.success, foregroundColor: Colors.white),
+                        child: Text(isEdit ? 'Update Income' : 'Save Income', style: const TextStyle(fontWeight: FontWeight.bold)),
                         onPressed: () async {
                           final amt = Formatters.parseDouble(amtCtrl.text);
-                          if (amt <= 0 || descCtrl.text.trim().isEmpty) return;
-                          await _incomeExpenseService.recordAdditionalIncome(
-                            transactionDate: Formatters.date(txDate),
-                            category: category,
-                            description: descCtrl.text.trim(),
-                            amount: amt,
-                            paymentStatus: status,
-                            notes: notesCtrl.text.trim(),
-                          );
+                          final desc = descCtrl.text.trim();
+                          if (amt <= 0 || desc.isEmpty) {
+                            FeedbackService.instance.errorAlert();
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              const SnackBar(content: Text('Please enter a valid description and positive amount.')),
+                            );
+                            return;
+                          }
+                          if (isEdit) {
+                            await _incomeExpenseService.updateIncome(
+                              id: existing['id'] as int,
+                              transactionDate: Formatters.date(txDate),
+                              category: category,
+                              description: desc,
+                              amount: amt,
+                              paymentStatus: status,
+                              notes: notesCtrl.text.trim(),
+                            );
+                          } else {
+                            await _incomeExpenseService.recordAdditionalIncome(
+                              transactionDate: Formatters.date(txDate),
+                              category: category,
+                              description: desc,
+                              amount: amt,
+                              paymentStatus: status,
+                              notes: notesCtrl.text.trim(),
+                            );
+                          }
                           FeedbackService.instance.actionSuccess();
-                          Navigator.pop(ctx);
+                          if (ctx.mounted) Navigator.pop(ctx);
                           _loadData();
                         },
                       ),
@@ -162,13 +232,23 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     );
   }
 
-  void _showAddExpenseModal() {
-    final descCtrl = TextEditingController();
-    final amtCtrl = TextEditingController();
-    final notesCtrl = TextEditingController();
-    String category = AppConstants.expenseCategories.first;
-    String status = 'paid';
-    DateTime expDate = DateTime.now();
+  void _showAddOrEditExpenseModal([Map<String, dynamic>? existing]) {
+    final isEdit = existing != null;
+    final descCtrl = TextEditingController(text: existing?['description'] as String? ?? '');
+    final amtCtrl = TextEditingController(
+      text: existing != null ? (existing['amount'] as num).toString() : '',
+    );
+    final notesCtrl = TextEditingController(text: existing?['notes'] as String? ?? '');
+
+    final categories = List<String>.from(AppConstants.expenseCategories);
+    String category = existing?['category'] as String? ?? categories.first;
+    if (!categories.contains(category)) {
+      categories.insert(0, category);
+    }
+    String status = existing?['payment_status'] as String? ?? 'paid';
+    DateTime expDate = existing != null
+        ? (DateTime.tryParse(existing['expense_date'] as String? ?? '') ?? DateTime.now())
+        : DateTime.now();
 
     showModalBottomSheet(
       context: context,
@@ -189,12 +269,34 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Add Operating Expense', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    Text(
+                      isEdit ? 'Edit Operating Expense' : 'Add Operating Expense',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
                     const SizedBox(height: 14),
+                    InkWell(
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: expDate,
+                          firstDate: DateTime(2025),
+                          lastDate: DateTime.now().add(const Duration(days: 1)),
+                        );
+                        if (picked != null) setModalState(() => expDate = picked);
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(labelText: 'Date'),
+                        child: Text(
+                          Formatters.displayDate(Formatters.date(expDate)),
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       value: category,
                       decoration: const InputDecoration(labelText: 'Expense Category'),
-                      items: AppConstants.expenseCategories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+                      items: categories.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
                       onChanged: (v) => setModalState(() => category = v!),
                     ),
                     const SizedBox(height: 12),
@@ -228,21 +330,40 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                       width: double.infinity,
                       height: 46,
                       child: ElevatedButton(
-                        style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger),
-                        child: const Text('Save Expense', style: TextStyle(fontWeight: FontWeight.bold)),
+                        style: ElevatedButton.styleFrom(backgroundColor: AppColors.danger, foregroundColor: Colors.white),
+                        child: Text(isEdit ? 'Update Expense' : 'Save Expense', style: const TextStyle(fontWeight: FontWeight.bold)),
                         onPressed: () async {
                           final amt = Formatters.parseDouble(amtCtrl.text);
-                          if (amt <= 0 || descCtrl.text.trim().isEmpty) return;
-                          await _incomeExpenseService.recordAdditionalExpense(
-                            expenseDate: Formatters.date(expDate),
-                            category: category,
-                            description: descCtrl.text.trim(),
-                            amount: amt,
-                            paymentStatus: status,
-                            notes: notesCtrl.text.trim(),
-                          );
+                          final desc = descCtrl.text.trim();
+                          if (amt <= 0 || desc.isEmpty) {
+                            FeedbackService.instance.errorAlert();
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              const SnackBar(content: Text('Please enter a valid description and positive amount.')),
+                            );
+                            return;
+                          }
+                          if (isEdit) {
+                            await _incomeExpenseService.updateExpense(
+                              id: existing['id'] as int,
+                              expenseDate: Formatters.date(expDate),
+                              category: category,
+                              description: desc,
+                              amount: amt,
+                              paymentStatus: status,
+                              notes: notesCtrl.text.trim(),
+                            );
+                          } else {
+                            await _incomeExpenseService.recordAdditionalExpense(
+                              expenseDate: Formatters.date(expDate),
+                              category: category,
+                              description: desc,
+                              amount: amt,
+                              paymentStatus: status,
+                              notes: notesCtrl.text.trim(),
+                            );
+                          }
                           FeedbackService.instance.actionSuccess();
-                          Navigator.pop(ctx);
+                          if (ctx.mounted) Navigator.pop(ctx);
                           _loadData();
                         },
                       ),
@@ -255,6 +376,60 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
         );
       },
     );
+  }
+
+  Future<void> _confirmDelete({
+    required bool isIncome,
+    required Map<String, dynamic> item,
+  }) async {
+    final label = item['description'] as String? ?? (isIncome ? 'Income' : 'Expense');
+    final amt = Formatters.currency((item['amount'] as num).toDouble());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dlgCtx) {
+        final isDark = Theme.of(dlgCtx).brightness == Brightness.dark;
+        return AlertDialog(
+          title: Text(isIncome ? 'Delete Additional Income?' : 'Delete Operating Expense?'),
+          content: Text('Remove "$label" ($amt) from your records? All totals and cash flow will recalculate immediately.'),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.pop(dlgCtx, false),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
+              ),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: isDark ? AppColors.highlightRed : AppColors.danger,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(dlgCtx, true),
+              child: const Text('Delete', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) return;
+    final id = item['id'] as int;
+    if (isIncome) {
+      await _incomeExpenseService.deleteIncome(id);
+    } else {
+      await _incomeExpenseService.deleteExpense(id);
+    }
+    FeedbackService.instance.actionSuccess();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('${isIncome ? 'Income' : 'Expense'} deleted and totals updated.'),
+          backgroundColor: AppColors.success,
+        ),
+      );
+      _loadData();
+    }
   }
 
   @override
@@ -288,9 +463,9 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
         backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
         onPressed: () {
           if (_tabController.index == 1) {
-            _showAddIncomeModal();
+            _showAddOrEditIncomeModal();
           } else {
-            _showAddExpenseModal();
+            _showAddOrEditExpenseModal();
           }
         },
         child: Icon(Icons.add, color: isDark ? const Color(0xFF160E0A) : Colors.white),
@@ -302,16 +477,63 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     if (_cashFlowData == null) return const SizedBox.shrink();
     final d = _cashFlowData!;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final salesIn = (d['sales_revenue'] as num).toDouble();
+    final addlIncIn = (d['received_additional_income'] as num).toDouble();
     final inflows = (d['cash_inflows'] as num).toDouble();
+    final purOut = (d['paid_purchases'] as num).toDouble();
+    final expOut = (d['paid_operating_expenses'] as num).toDouble();
     final outflows = (d['cash_outflows'] as num).toDouble();
     final netCash = (d['net_cash_flow'] as num).toDouble();
     final netProfit = (d['net_profit'] as num).toDouble();
+
+    final positiveColor = isDark ? AppColors.highlightGreen : AppColors.success;
+    final negativeColor = isDark ? AppColors.highlightRed : AppColors.danger;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: ['Today', 'This Week', 'Last 7 Days'].map((f) {
+                final selected = _cashFlowFilter == f;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(
+                      f,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+                        color: selected
+                            ? (isDark ? const Color(0xFF160E0A) : AppColors.darkText)
+                            : (isDark ? AppColors.textDark : subColor),
+                      ),
+                    ),
+                    selected: selected,
+                    selectedColor: isDark ? AppColors.highlightYellow : AppColors.accentGold.withValues(alpha: 0.22),
+                    backgroundColor: isDark ? AppColors.cardDark : AppColors.cardLight,
+                    side: BorderSide(
+                      color: selected
+                          ? (isDark ? AppColors.highlightYellow : AppColors.accentGold)
+                          : (isDark ? AppColors.borderDark : AppColors.borderLight),
+                    ),
+                    onSelected: (val) {
+                      if (val) {
+                        FeedbackService.instance.selectionClick();
+                        setState(() => _cashFlowFilter = f);
+                        _loadData(showLoader: false);
+                      }
+                    },
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 12),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(18),
@@ -319,7 +541,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'This Week Cash Flow Position',
+                    '$_cashFlowFilter Cash Flow Position',
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 15,
@@ -327,45 +549,17 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Total Cash Inflows (Collections):',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-                        ),
-                      ),
-                      Text(
-                        Formatters.currency(inflows),
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: isDark ? AppColors.highlightGreen : AppColors.success,
-                        ),
-                      ),
-                    ],
-                  ),
+                  _cashLine('Daily Sales Revenue:', Formatters.currency(salesIn), positiveColor, subColor),
+                  const SizedBox(height: 4),
+                  _cashLine('Additional Income (Received):', Formatters.currency(addlIncIn), positiveColor, subColor),
                   const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Total Cash Outflows (Payments):',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-                        ),
-                      ),
-                      Text(
-                        '- ${Formatters.currency(outflows)}',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: isDark ? AppColors.highlightRed : AppColors.danger,
-                        ),
-                      ),
-                    ],
-                  ),
+                  _cashLine('Total Cash Inflows:', Formatters.currency(inflows), positiveColor, subColor, boldLabel: true),
+                  const Divider(height: 18),
+                  _cashLine('Paid Stock Purchases:', '- ${Formatters.currency(purOut)}', negativeColor, subColor),
+                  const SizedBox(height: 4),
+                  _cashLine('Paid Operating Expenses:', '- ${Formatters.currency(expOut)}', negativeColor, subColor),
+                  const SizedBox(height: 6),
+                  _cashLine('Total Cash Outflows:', '- ${Formatters.currency(outflows)}', negativeColor, subColor, boldLabel: true),
                   const Divider(height: 20),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -383,13 +577,18 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
-                          color: netCash >= 0
-                              ? (isDark ? AppColors.highlightGreen : AppColors.success)
-                              : (isDark ? AppColors.highlightRed : AppColors.danger),
+                          color: netCash >= 0 ? positiveColor : negativeColor,
                         ),
                       ),
                     ],
                   ),
+                  if (netCash < 0 && purOut > 0) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Note: Negative cash flow happens when upfront stock purchases paid in this period exceed cash collected so far; unsold stock remains counted in Closing Stock Value.',
+                      style: TextStyle(fontSize: 11, color: subColor),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -403,7 +602,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Cash Flow vs Net Profit (Section 19)',
+                    'Cash Flow vs Net Profit',
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 13,
@@ -412,7 +611,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Operational Net Profit (${Formatters.currency(netProfit)}) represents business value generated from food sales minus actual consumed ingredients.\nNet Cash Flow (${Formatters.currency(netCash)}) tracks real cash collected minus purchases & bills paid.',
+                    'Operational Net Profit (${Formatters.currency(netProfit)}) represents business value generated from sales + income minus consumed ingredients, wastage, and expenses.\nNet Cash Flow (${Formatters.currency(netCash)}) tracks real cash collected minus stock purchases & bills paid.',
                     style: TextStyle(
                       fontSize: 11,
                       color: isDark ? AppColors.textDark : AppColors.primaryDark,
@@ -424,6 +623,26 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
           ),
         ],
       ),
+    );
+  }
+
+  Widget _cashLine(String label, String value, Color valColor, Color labelColor, {bool boldLabel = false}) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: boldLabel ? FontWeight.bold : FontWeight.normal,
+            color: labelColor,
+          ),
+        ),
+        Text(
+          value,
+          style: TextStyle(fontWeight: FontWeight.bold, color: valColor),
+        ),
+      ],
     );
   }
 
@@ -441,26 +660,64 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
         final amt = (item['amount'] as num).toDouble();
         final status = item['payment_status'] as String;
         return Card(
-          child: ListTile(
-            title: Text(
-              item['description'],
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 14,
-                color: isDark ? AppColors.textDark : AppColors.darkText,
-              ),
-            ),
-            subtitle: Text(
-              '${item['category']} • ${item['transaction_date']} • Status: $status',
-              style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
-            ),
-            trailing: Text(
-              Formatters.currency(amt),
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: isDark ? AppColors.highlightGreen : AppColors.success,
-                fontSize: 15,
-              ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item['description'],
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: isDark ? AppColors.textDark : AppColors.darkText,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${item['category']} • ${item['transaction_date']} • $status',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      Formatters.currency(amt),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: isDark ? AppColors.highlightGreen : AppColors.success,
+                        fontSize: 14,
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.edit_outlined, size: 18, color: isDark ? AppColors.highlightYellow : AppColors.primary),
+                          tooltip: 'Edit',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _showAddOrEditIncomeModal(item),
+                        ),
+                        IconButton(
+                          icon: Icon(Icons.delete_outline, size: 18, color: isDark ? AppColors.highlightRed : AppColors.danger),
+                          tooltip: 'Delete',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _confirmDelete(isIncome: true, item: item),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         );
@@ -482,26 +739,64 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
         final amt = (item['amount'] as num).toDouble();
         final status = item['payment_status'] as String;
         return Card(
-          child: ListTile(
-            title: Text(
-              item['description'],
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 14,
-                color: isDark ? AppColors.textDark : AppColors.darkText,
-              ),
-            ),
-            subtitle: Text(
-              '${item['category']} • ${item['expense_date']} • Status: $status',
-              style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
-            ),
-            trailing: Text(
-              '- ${Formatters.currency(amt)}',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: isDark ? AppColors.highlightRed : AppColors.danger,
-                fontSize: 15,
-              ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item['description'],
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: isDark ? AppColors.textDark : AppColors.darkText,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${item['category']} • ${item['expense_date']} • $status',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      '- ${Formatters.currency(amt)}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: isDark ? AppColors.highlightRed : AppColors.danger,
+                        fontSize: 14,
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: Icon(Icons.edit_outlined, size: 18, color: isDark ? AppColors.highlightYellow : AppColors.primary),
+                          tooltip: 'Edit',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _showAddOrEditExpenseModal(item),
+                        ),
+                        IconButton(
+                          icon: Icon(Icons.delete_outline, size: 18, color: isDark ? AppColors.highlightRed : AppColors.danger),
+                          tooltip: 'Delete',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _confirmDelete(isIncome: false, item: item),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         );

@@ -100,17 +100,17 @@ class FinanceService {
         FROM purchases
         WHERE purchase_date >= ? AND purchase_date <= ? AND status = 'confirmed'
       ''', [startDate, endDate]),
-      // 7: Opening Movements
+      // 7: Opening Movements (only batched asset movements)
       db.rawQuery('''
         SELECT COALESCE(SUM(CASE WHEN quantity > 0 THEN total_cost ELSE -total_cost END), 0.0) as val
         FROM stock_movements
-        WHERE movement_date < ?
+        WHERE movement_date < ? AND batch_id IS NOT NULL
       ''', [startDate]),
-      // 8: Period Movements
+      // 8: Period Movements (only batched asset movements)
       db.rawQuery('''
         SELECT COALESCE(SUM(CASE WHEN quantity > 0 THEN total_cost ELSE -total_cost END), 0.0) as val
         FROM stock_movements
-        WHERE movement_date >= ? AND movement_date <= ?
+        WHERE movement_date >= ? AND movement_date <= ? AND batch_id IS NOT NULL
       ''', [startDate, endDate]),
       // 9: Daily Breakdown
       _calculateDailyBreakdown(startDate, endDate),
@@ -144,7 +144,7 @@ class FinanceService {
     final paidOperatingExpenses = (expRes.first['paid_expenses'] as num).toDouble();
 
     final netProfit = salesRevenue + additionalIncome - cogs - wastageCost - operatingExpenses;
-    final profitMargin = salesRevenue > 0.001 ? ((netProfit / salesRevenue) * 100) : 0.0;
+    final profitMargin = totalBusinessIncome > 0.001 ? ((netProfit / totalBusinessIncome) * 100) : 0.0;
 
     final totalPurchases = (purRes.first['total_purchases'] as num).toDouble();
     final paidPurchases = (purRes.first['paid_purchases'] as num).toDouble();
@@ -158,7 +158,7 @@ class FinanceService {
     double closingInventoryValue = max(0.0, openingInventoryValue + periodNetChange);
 
     final todayStr = DateTime.now().toIso8601String().substring(0, 10);
-    if (endDate.compareTo(todayStr) >= 0 && openingInventoryValue == 0.0 && periodNetChange == 0.0) {
+    if (endDate.compareTo(todayStr) >= 0) {
       closingInventoryValue = await _inventoryService.getTotalInventoryValuation();
     }
 

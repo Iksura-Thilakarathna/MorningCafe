@@ -299,6 +299,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     final netProfit = (d['net_profit'] as num).toDouble();
     final salesRev = (d['sales_revenue'] as num).toDouble();
+    final additionalIncome = (d['additional_income'] as num).toDouble();
     final grossProfit = (d['gross_profit'] as num).toDouble();
     final expenses = (d['operating_expenses'] as num).toDouble();
     final wastage = (d['wastage_cost'] as num).toDouble();
@@ -384,7 +385,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
         const SizedBox(height: 12),
 
-        // Grid of 6 key indicators
+        // Grid of 8 key indicators
         GridView.count(
           crossAxisCount: 2,
           shrinkWrap: true,
@@ -398,6 +399,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Formatters.currency(salesRev),
               isDark ? AppColors.highlightYellow : AppColors.primary,
               Icons.trending_up,
+            ),
+            _buildMetricTile(
+              'Additional Income',
+              Formatters.currency(additionalIncome),
+              isDark ? AppColors.highlightGreen : AppColors.success,
+              Icons.add_card_outlined,
             ),
             _buildMetricTile(
               'Gross Profit',
@@ -429,49 +436,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
               isDark ? AppColors.highlightCream : AppColors.primaryDark,
               Icons.inventory_2_outlined,
             ),
-          ],
-        ),
-
-        const SizedBox(height: 10),
-        // Cash Flow banner
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.account_balance_wallet_outlined,
-                      color: netCashFlow >= 0
-                          ? (isDark ? AppColors.highlightGreen : AppColors.success)
-                          : (isDark ? AppColors.highlightRed : AppColors.danger),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Net Cash Flow',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
-                        color: isDark ? AppColors.textDark : AppColors.darkText,
-                      ),
-                    ),
-                  ],
-                ),
-                Text(
-                  Formatters.currency(netCashFlow),
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
-                    color: netCashFlow >= 0
-                        ? (isDark ? AppColors.highlightGreen : AppColors.success)
-                        : (isDark ? AppColors.highlightRed : AppColors.danger),
-                  ),
-                ),
-              ],
+            _buildMetricTile(
+              'Net Cash Flow',
+              Formatters.currency(netCashFlow),
+              netCashFlow >= 0
+                  ? (isDark ? AppColors.highlightGreen : AppColors.success)
+                  : (isDark ? AppColors.highlightRed : AppColors.danger),
+              Icons.account_balance_wallet_outlined,
             ),
-          ),
+          ],
         ),
       ],
     );

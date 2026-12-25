@@ -115,6 +115,43 @@ class IncomeExpenseService {
     );
   }
 
+  Future<void> updateIncome({
+    required int id,
+    required String transactionDate,
+    required String category,
+    required String description,
+    required double amount,
+    required String paymentStatus,
+    String? notes,
+  }) async {
+    if (amount <= 0) throw ArgumentError('Income amount must be greater than zero');
+    final db = await _dbHelper.database;
+    final now = DateTime.now().toIso8601String();
+
+    await db.update(
+      'additional_income',
+      {
+        'transaction_date': transactionDate,
+        'received_date': paymentStatus == 'received' ? transactionDate : null,
+        'category': category.trim(),
+        'description': description.trim(),
+        'amount': amount,
+        'payment_status': paymentStatus,
+        'notes': notes?.trim(),
+        'updated_at': now,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+
+    await AuditService.log(
+      actionType: 'update',
+      tableName: 'additional_income',
+      recordId: id,
+      description: 'Updated additional income #$id: LKR $amount ($category - $description)',
+    );
+  }
+
   Future<void> deleteIncome(int id) async {
     final db = await _dbHelper.database;
     await db.delete('additional_income', where: 'id = ?', whereArgs: [id]);
@@ -185,6 +222,43 @@ class IncomeExpenseService {
       where: whereClause,
       whereArgs: args,
       orderBy: 'expense_date DESC, id DESC',
+    );
+  }
+
+  Future<void> updateExpense({
+    required int id,
+    required String expenseDate,
+    required String category,
+    required String description,
+    required double amount,
+    required String paymentStatus,
+    String? notes,
+  }) async {
+    if (amount <= 0) throw ArgumentError('Expense amount must be greater than zero');
+    final db = await _dbHelper.database;
+    final now = DateTime.now().toIso8601String();
+
+    await db.update(
+      'additional_expenses',
+      {
+        'expense_date': expenseDate,
+        'paid_date': paymentStatus == 'paid' ? expenseDate : null,
+        'category': category.trim(),
+        'description': description.trim(),
+        'amount': amount,
+        'payment_status': paymentStatus,
+        'notes': notes?.trim(),
+        'updated_at': now,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+
+    await AuditService.log(
+      actionType: 'update',
+      tableName: 'additional_expenses',
+      recordId: id,
+      description: 'Updated operating expense #$id: LKR $amount ($category - $description)',
     );
   }
 
