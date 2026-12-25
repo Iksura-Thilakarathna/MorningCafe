@@ -67,6 +67,7 @@ class _MorningCafeAppState extends State<MorningCafeApp> with WidgetsBindingObse
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused &&
         !_isAuthenticatingBiometric &&
+        !AuthService.suppressAutoLock &&
         _authStatus.isLockEnabled &&
         _authStatus.autoLockOnBackground &&
         _isAuthenticated) {

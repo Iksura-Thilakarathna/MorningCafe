@@ -1766,5 +1766,142 @@ void main() {
       expect(await reloaded.isSoundEnabled(), isTrue);
       expect(await reloaded.isHapticEnabled(), isTrue);
     });
+
+    test('31. Income & expense edit/delete updates net profit, margin denominator, and net cash flow', () async {
+      const dateStr = '2026-12-22';
+
+      // Sale: 10 Chinese Rolls @ 100 = 1000 rev; stock 15 rolls @ 50 = 750 purchase (10 sold -> 500 COGS)
+      final ings = await ingredientService.getIngredients();
+      final rollsIngId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+      final prods = await productService.getProducts();
+      final rollsProdId = prods.firstWhere((p) => p['name'] == 'Chinese Rolls')['id'] as int;
+
+      await purchaseService.recordPurchase(
+        supplierName: 'Caterer',
+        invoiceNumber: 'INV-FIN-1',
+        purchaseDate: dateStr,
+        items: [
+          {'ingredient_id': rollsIngId, 'quantity': 15.0, 'unit': 'pieces', 'total_cost': 750.0, 'usable_duration_days': 3},
+        ],
+      );
+      await salesService.recordDailySales(
+        saleDate: dateStr,
+        productQuantities: {rollsProdId: 10},
+      );
+
+      // Mistakenly add stock purchase as expense (750) and offset as additional income (750)
+      final expId = await incomeExpenseService.recordAdditionalExpense(
+        expenseDate: dateStr,
+        category: 'Miscellaneous',
+        description: 'Accidental Rolls Stock',
+        amount: 750.0,
+      );
+      final incId = await incomeExpenseService.recordAdditionalIncome(
+        transactionDate: dateStr,
+        category: 'Other Business Income',
+        description: 'Offset Rolls',
+        amount: 750.0,
+      );
+
+      var fin = await financeService.calculate(dateStr, dateStr);
+      // Seeded Chinese Rolls price = 120 -> 10 * 120 = 1200 rev; COGS = 500; Net profit = 1200 + 750 - 500 - 750 = 700
+      // Total business income = 1200 + 750 = 1950 -> margin = 700 / 1950 * 100
+      expect(fin['net_profit'], closeTo(700.0, 0.001));
+      expect(fin['total_business_income'], closeTo(1950.0, 0.001));
+      expect(fin['profit_margin'], closeTo((700.0 / 1950.0) * 100.0, 0.001));
+      // Cash In = 1950, Cash Out = 750 (purchase) + 750 (exp) = 1500 -> Net Cash = +450
+      expect(fin['net_cash_flow'], closeTo(450.0, 0.001));
+
+      // Edit income to 1000 then delete both mistaken entries
+      await incomeExpenseService.updateIncome(
+        id: incId,
+        transactionDate: dateStr,
+        category: 'Other Business Income',
+        description: 'Updated Offset',
+        amount: 1000.0,
+        paymentStatus: 'received',
+      );
+      await incomeExpenseService.updateExpense(
+        id: expId,
+        expenseDate: dateStr,
+        category: 'Miscellaneous',
+        description: 'Updated Expense',
+        amount: 500.0,
+        paymentStatus: 'paid',
+      );
+      var editedFin = await financeService.calculate(dateStr, dateStr);
+      expect(editedFin['additional_income'], closeTo(1000.0, 0.001));
+      expect(editedFin['operating_expenses'], closeTo(500.0, 0.001));
+
+      await incomeExpenseService.deleteIncome(incId);
+      await incomeExpenseService.deleteExpense(expId);
+
+      fin = await financeService.calculate(dateStr, dateStr);
+      // Clean Net Profit = 1200 - 500 = 700, Margin = 700 / 1200 = 58.333%
+      // Clean Net Cash Flow = 1200 - 750 (purchase) = +450
+      expect(fin['additional_income'], equals(0.0));
+      expect(fin['operating_expenses'], equals(0.0));
+      expect(fin['net_profit'], closeTo(700.0, 0.001));
+      expect(fin['profit_margin'], closeTo((700.0 / 1200.0) * 100.0, 0.001));
+      expect(fin['net_cash_flow'], closeTo(450.0, 0.001));
+    });
+
+    test('32. Unbatched shortage deficits do not understate batched closing inventory valuation', () async {
+      const date1 = '2026-12-20';
+      const date2 = '2026-12-21';
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      final rollsIngId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+      final prods = await productService.getProducts();
+      final ssbId = prods.firstWhere((p) => p['name'] == 'Single Sausage Bun')['id'] as int;
+
+      // Record purchase for buns on date1 (cost 35/pc, qty 5 -> 175)
+      await purchaseService.recordPurchase(
+        supplierName: 'Bakery',
+        invoiceNumber: 'INV-DEF-1',
+        purchaseDate: date1,
+        items: [
+          {'ingredient_id': bunsId, 'quantity': 5.0, 'unit': 'pieces', 'total_cost': 175.0, 'usable_duration_days': 3},
+        ],
+      );
+      // Sell 8 buns -> 5 from batch (175) + 3 unbatched DEF- deficit (unit_cost=35, total=105)
+      await salesService.recordDailySales(
+        saleDate: date1,
+        productQuantities: {ssbId: 8},
+      );
+      // Later buy 10 Chinese Rolls on date2 @ 50 = 500
+      await purchaseService.recordPurchase(
+        supplierName: 'Caterer',
+        invoiceNumber: 'INV-DEF-2',
+        purchaseDate: date2,
+        items: [
+          {'ingredient_id': rollsIngId, 'quantity': 10.0, 'unit': 'pieces', 'total_cost': 500.0, 'usable_duration_days': 3},
+        ],
+      );
+
+      final fin = await financeService.calculate(date1, date2);
+      final batchVal = await inventoryService.getTotalInventoryValuation();
+      // Actual remaining stock in batches is only the 10 Chinese Rolls = 500.00 (NOT 500 - 105 = 395!)
+      expect(batchVal, closeTo(500.0, 0.001));
+      expect(fin['closing_inventory_value'], closeTo(500.0, 0.001));
+    });
+
+    test('33. BackupService validates, summarizes, and rejects invalid JSON backups cleanly', () async {
+      final jsonStr = await backupService.createBackupJson();
+      final summary = backupService.validateAndSummarizeBackup(jsonStr);
+
+      expect(summary['products'], greaterThanOrEqualTo(4));
+      expect(summary['ingredients'], greaterThanOrEqualTo(12));
+      expect(summary['sales'], equals(0));
+
+      expect(
+        () => backupService.validateAndSummarizeBackup('{"app":"Other App","tables":{}}'),
+        throwsFormatException,
+      );
+      expect(
+        () => backupService.validateAndSummarizeBackup('not valid json'),
+        throwsFormatException,
+      );
+    });
   });
 }

@@ -1,6 +1,7 @@
 package com.morningcafe.morning_cafe
 
 import android.Manifest
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,10 +11,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.SoundPool
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -22,11 +25,17 @@ class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val CHANNEL = "com.morningcafe.morning_cafe/notifications"
         private const val FEEDBACK_CHANNEL = "com.morningcafe.morning_cafe/feedback"
+        private const val BACKUP_CHANNEL = "com.morningcafe.morning_cafe/backup_files"
         private const val LOW_STOCK_CHANNEL_ID = "low_stock_alerts"
         private const val REQ_POST_NOTIFICATIONS = 1001
+        private const val REQ_CREATE_BACKUP_DOC = 2001
+        private const val REQ_OPEN_BACKUP_DOC = 2002
     }
 
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingExportResult: MethodChannel.Result? = null
+    private var pendingExportContent: String? = null
+    private var pendingImportResult: MethodChannel.Result? = null
     private var soundPool: SoundPool? = null
     private val loadedSounds = mutableMapOf<String, Int>()
     private val readySoundIds = mutableSetOf<Int>()
@@ -68,6 +77,134 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BACKUP_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "exportBackupFile" -> {
+                        val fileName = call.argument<String>("fileName") ?: "morning_cafe_backup.json"
+                        val content = call.argument<String>("content") ?: ""
+                        launchExportBackupPicker(fileName, content, result)
+                    }
+                    "importBackupFile" -> {
+                        launchImportBackupPicker(result)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun launchExportBackupPicker(fileName: String, content: String, result: MethodChannel.Result) {
+        if (pendingExportResult != null) {
+            result.error("BUSY", "Another export picker is already open", null)
+            return
+        }
+        pendingExportResult = result
+        pendingExportContent = content
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, fileName)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_CREATE_BACKUP_DOC)
+        } catch (e: Exception) {
+            pendingExportResult = null
+            pendingExportContent = null
+            result.error("EXPORT_LAUNCH_FAILED", e.message, null)
+        }
+    }
+
+    private fun launchImportBackupPicker(result: MethodChannel.Result) {
+        if (pendingImportResult != null) {
+            result.error("BUSY", "Another file picker is already open", null)
+            return
+        }
+        pendingImportResult = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/json", "text/plain", "application/octet-stream")
+            )
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_OPEN_BACKUP_DOC)
+        } catch (e: Exception) {
+            pendingImportResult = null
+            result.error("IMPORT_LAUNCH_FAILED", e.message, null)
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment ?: "morning_cafe_backup.json"
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode == REQ_CREATE_BACKUP_DOC) {
+            val res = pendingExportResult
+            val content = pendingExportContent
+            pendingExportResult = null
+            pendingExportContent = null
+            if (res == null) return
+
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null || content == null) {
+                res.success(mapOf("saved" to false))
+                return
+            }
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: throw IllegalStateException("Could not open destination file for writing")
+                res.success(mapOf("saved" to true, "fileName" to resolveDisplayName(uri)))
+            } catch (e: Exception) {
+                res.error("EXPORT_WRITE_FAILED", e.message, null)
+            }
+            return
+        }
+
+        if (requestCode == REQ_OPEN_BACKUP_DOC) {
+            val res = pendingImportResult
+            pendingImportResult = null
+            if (res == null) return
+
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) {
+                res.success(mapOf("picked" to false))
+                return
+            }
+            try {
+                val content = contentResolver.openInputStream(uri)?.use { input ->
+                    input.bufferedReader(Charsets.UTF_8).readText()
+                } ?: throw IllegalStateException("Could not open selected backup file")
+                res.success(
+                    mapOf(
+                        "picked" to true,
+                        "fileName" to resolveDisplayName(uri),
+                        "content" to content
+                    )
+                )
+            } catch (e: Exception) {
+                res.error("IMPORT_READ_FAILED", e.message, null)
+            }
+        }
     }
 
     private fun initSoundPool() {

@@ -19,6 +19,9 @@ class AuthStatus {
 }
 
 class AuthService {
+  /// Temporarily prevents background auto-lock while system file/share sheets are open.
+  static bool suppressAutoLock = false;
+
   static const String keyBiometricEnabled = 'biometric_enabled';
   static const String keyPinHash = 'app_pin_hash';
   static const String keyPinSalt = 'app_pin_salt';

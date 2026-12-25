@@ -1,12 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 import '../database/database_helper.dart';
 import '../services/audit_service.dart';
+import 'auth_service.dart';
 
 class BackupService {
+  static const MethodChannel _backupFileChannel = MethodChannel('com.morningcafe.morning_cafe/backup_files');
   final DatabaseHelper _dbHelper;
 
   BackupService([DatabaseHelper? dbHelper]) : _dbHelper = dbHelper ?? DatabaseHelper.instance;
@@ -77,15 +80,102 @@ class BackupService {
     return file.path;
   }
 
+  /// Exports a full JSON backup directly to a user-chosen device/cloud location via native Save dialog.
+  /// Returns the saved file name, or null if the user cancelled.
+  Future<String?> exportBackupToDevice() async {
+    final jsonString = await createBackupJson();
+    final timestamp = DateTime.now().toIso8601String().replaceAll(':', '-').substring(0, 19);
+    final suggestedName = 'morning_cafe_backup_$timestamp.json';
+
+    AuthService.suppressAutoLock = true;
+    try {
+      final res = await _backupFileChannel.invokeMethod<Map<dynamic, dynamic>>('exportBackupFile', {
+        'fileName': suggestedName,
+        'content': jsonString,
+      });
+      if (res == null || res['saved'] != true) {
+        return null;
+      }
+
+      final savedName = (res['fileName'] as String?) ?? suggestedName;
+      final db = await _dbHelper.database;
+      final now = DateTime.now().toIso8601String();
+      await db.insert('app_settings', {'key': 'last_backup_date', 'value': now}, conflictAlgorithm: ConflictAlgorithm.replace);
+
+      await AuditService.log(
+        actionType: 'backup',
+        tableName: 'database',
+        description: 'Exported JSON backup file: $savedName',
+      );
+
+      return savedName;
+    } finally {
+      AuthService.suppressAutoLock = false;
+    }
+  }
+
+  /// Opens native file picker to select a `.json` backup file and returns its filename + UTF-8 content.
+  /// Returns null if the user cancelled.
+  Future<({String fileName, String content})?> pickBackupJsonFile() async {
+    AuthService.suppressAutoLock = true;
+    try {
+      final res = await _backupFileChannel.invokeMethod<Map<dynamic, dynamic>>('importBackupFile');
+      if (res == null || res['picked'] != true) {
+        return null;
+      }
+      final fileName = (res['fileName'] as String?) ?? 'backup.json';
+      final content = (res['content'] as String?) ?? '';
+      return (fileName: fileName, content: content);
+    } finally {
+      AuthService.suppressAutoLock = false;
+    }
+  }
+
+  /// Validates JSON backup structure and returns summary counts before restoring.
+  Map<String, dynamic> validateAndSummarizeBackup(String jsonContent) {
+    final Map<String, dynamic> data;
+    try {
+      data = jsonDecode(jsonContent) as Map<String, dynamic>;
+    } catch (e) {
+      throw FormatException('Invalid JSON format in backup file: $e');
+    }
+
+    if (data['app'] != 'Morning Cafe Business Manager') {
+      throw const FormatException('This file is not a valid Morning Cafe backup file');
+    }
+
+    final tables = data['tables'] as Map<String, dynamic>?;
+    if (tables == null || !tables.containsKey('products') || !tables.containsKey('ingredients')) {
+      throw const FormatException('Backup is missing required database tables');
+    }
+
+    int countOf(String table) => (tables[table] as List<dynamic>?)?.length ?? 0;
+
+    return {
+      'created_at': data['created_at'] as String? ?? '',
+      'products': countOf('products'),
+      'ingredients': countOf('ingredients'),
+      'sales': countOf('daily_sales'),
+      'purchases': countOf('purchases'),
+      'income': countOf('additional_income'),
+      'expenses': countOf('additional_expenses'),
+    };
+  }
+
   /// Shares backup file via native share sheet
   Future<void> shareBackupFile(String filePath) async {
     final file = File(filePath);
     if (!await file.exists()) throw StateError('Backup file not found');
-    await Share.shareXFiles(
-      [XFile(file.path)],
-      text: 'Morning Cafe Business Manager Database Backup',
-      subject: 'Morning Cafe Database Backup',
-    );
+    AuthService.suppressAutoLock = true;
+    try {
+      await Share.shareXFiles(
+        [XFile(file.path, mimeType: 'application/json')],
+        text: 'Morning Cafe Business Manager Database Backup',
+        subject: 'Morning Cafe Database Backup',
+      );
+    } finally {
+      AuthService.suppressAutoLock = false;
+    }
   }
 
   Future<bool> restoreBackupFromJson(String jsonContent) async {
