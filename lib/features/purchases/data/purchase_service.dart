@@ -260,6 +260,37 @@ class PurchaseService {
     );
   }
 
+  /// Returns purchases sorted newest-first with their joined line items (`ingredient_name`, quantities, unit cost).
+  Future<List<Map<String, dynamic>>> getPurchasesWithItems({String? startDate, String? endDate}) async {
+    final purchases = await getPurchases(startDate: startDate, endDate: endDate);
+    if (purchases.isEmpty) return [];
+
+    final db = await _dbHelper.database;
+    final ids = purchases.map((p) => p['id'] as int).toList();
+    final placeholders = List.filled(ids.length, '?').join(',');
+    final itemRows = await db.rawQuery('''
+      SELECT
+        pi.*,
+        i.name as ingredient_name
+      FROM purchase_items pi
+      JOIN ingredients i ON pi.ingredient_id = i.id
+      WHERE pi.purchase_id IN ($placeholders)
+      ORDER BY pi.id ASC
+    ''', ids);
+
+    final itemsByPurchase = <int, List<Map<String, dynamic>>>{};
+    for (final row in itemRows) {
+      final pid = row['purchase_id'] as int;
+      itemsByPurchase.putIfAbsent(pid, () => []).add(Map<String, dynamic>.from(row));
+    }
+
+    return purchases.map((p) {
+      final copy = Map<String, dynamic>.from(p);
+      copy['items'] = itemsByPurchase[p['id'] as int] ?? <Map<String, dynamic>>[];
+      return copy;
+    }).toList();
+  }
+
   Future<Map<String, dynamic>?> getPurchaseById(int id) async {
     final db = await _dbHelper.database;
     final res = await db.query('purchases', where: 'id = ?', whereArgs: [id]);

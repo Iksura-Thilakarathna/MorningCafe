@@ -1903,5 +1903,49 @@ void main() {
         throwsFormatException,
       );
     });
+
+    test('34. PurchaseService.getPurchasesWithItems attaches ingredient names, stock quantities, and unit costs', () async {
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      final rollsId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+
+      final pId = await purchaseService.createPurchase(
+        referenceNo: 'PUR-HIST-1',
+        purchaseDate: '2026-12-27',
+        supplierName: 'Shantha Bakery',
+        paymentStatus: 'paid',
+        items: [
+          {
+            'ingredient_id': bunsId,
+            'package_quantity': 20.0,
+            'package_unit': 'pieces',
+            'conversion_multiplier': 1.0,
+            'total_cost': 700.0,
+            'usable_duration_days': 3,
+          },
+          {
+            'ingredient_id': rollsId,
+            'package_quantity': 1.0,
+            'package_unit': 'pack',
+            'conversion_multiplier': 25.0,
+            'total_cost': 1250.0,
+            'usable_duration_days': 3,
+          },
+        ],
+      );
+
+      final history = await purchaseService.getPurchasesWithItems();
+      final record = history.firstWhere((p) => p['id'] == pId);
+      final items = record['items'] as List<Map<String, dynamic>>;
+
+      expect(record['supplier_name'], equals('Shantha Bakery'));
+      expect(items.length, equals(2));
+      expect(items[0]['ingredient_name'], equals('Sausage Buns'));
+      expect((items[0]['stock_quantity'] as num).toDouble(), equals(20.0));
+      expect((items[0]['unit_cost'] as num).toDouble(), equals(35.0));
+      expect(items[1]['ingredient_name'], equals('Chinese Rolls'));
+      expect((items[1]['stock_quantity'] as num).toDouble(), equals(25.0));
+      expect((items[1]['unit_cost'] as num).toDouble(), equals(50.0));
+    });
   });
 }
