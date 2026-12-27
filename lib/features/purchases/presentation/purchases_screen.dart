@@ -19,7 +19,6 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
   final IngredientService _ingredientService = IngredientService();
 
   DateTime _purchaseDate = DateTime.now();
-  final TextEditingController _refController = TextEditingController();
   final TextEditingController _supplierController = TextEditingController();
   final TextEditingController _notesController = TextEditingController();
   String _paymentStatus = 'paid';
@@ -37,7 +36,6 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    _refController.text = 'PUR-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
     _loadInitialData();
   }
 
@@ -160,10 +158,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
 
     setState(() => _isSaving = true);
     try {
-      final ref = _refController.text.trim();
       final date = Formatters.date(_purchaseDate);
       await _purchaseService.createPurchase(
-        referenceNo: ref.isNotEmpty ? ref : 'PUR-${DateTime.now().millisecondsSinceEpoch}',
         purchaseDate: date,
         supplierName: _supplierController.text.trim(),
         paymentStatus: _paymentStatus,
@@ -178,7 +174,6 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
         );
         _items.clear();
         _addItemRow();
-        _refController.text = 'PUR-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
         _notesController.clear();
         _isSaving = false;
         _loadInitialData();
@@ -224,8 +219,24 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     );
   }
 
+  String _entryModeLabel(String unit) {
+    final lower = unit.toLowerCase();
+    if (lower == 'pack' || lower == 'packs') return 'Packs';
+    if (lower == 'pieces' || lower == 'pcs') return 'Pieces';
+    if (lower == 'grams' || lower == 'g') return 'Grams';
+    if (lower == 'kg') return 'Kg';
+    if (lower == 'ml') return 'ml';
+    if (lower == 'litres') return 'Litres';
+    if (lower == 'bottle') return 'Bottle';
+    if (lower == 'bundle') return 'Bundle';
+    return unit;
+  }
+
   Widget _buildNewPurchaseTab() {
     final total = _calculateTotal();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
@@ -235,13 +246,18 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
           Row(
             children: [
               Expanded(
+                flex: 3,
                 child: TextField(
-                  controller: _refController,
-                  decoration: const InputDecoration(labelText: 'Invoice / Receipt #'),
+                  controller: _supplierController,
+                  decoration: const InputDecoration(
+                    labelText: 'Supplier Name (Optional)',
+                    hintText: 'e.g. Keells Super',
+                  ),
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
+                flex: 2,
                 child: InkWell(
                   onTap: () async {
                     final picked = await showDatePicker(
@@ -254,33 +270,20 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                   },
                   child: InputDecorator(
                     decoration: const InputDecoration(labelText: 'Purchase Date'),
-                    child: Text(Formatters.displayDate(Formatters.date(_purchaseDate)), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            Formatters.displayDate(Formatters.date(_purchaseDate)),
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                        ),
+                        Icon(Icons.calendar_today_outlined, size: 15, color: subColor),
+                      ],
+                    ),
                   ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  controller: _supplierController,
-                  decoration: const InputDecoration(labelText: 'Supplier Name (Optional)', hintText: 'e.g. Perera Bakery'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 1,
-                child: DropdownButtonFormField<String>(
-                  value: _paymentStatus,
-                  decoration: const InputDecoration(labelText: 'Payment'),
-                  items: const [
-                    DropdownMenuItem(value: 'paid', child: Text('Paid')),
-                    DropdownMenuItem(value: 'pending', child: Text('Pending')),
-                  ],
-                  onChanged: (v) => setState(() => _paymentStatus = v!),
                 ),
               ),
             ],
@@ -319,388 +322,451 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
             final double multiplier = (isVariablePackRow && customMult > 0) ? customMult : defaultMultiplier;
             final double stockYield = (it['package_quantity'] as num).toDouble() * multiplier;
 
-            return Card(
+            return Container(
               margin: const EdgeInsets.only(bottom: 12),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1A110C) : AppColors.cardLight,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isDark ? const Color(0xFF3B281D) : AppColors.borderLight,
+                ),
+              ),
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: DropdownButtonFormField<int>(
+                          value: it['ingredient_id'] as int,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Ingredient',
+                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          ),
+                          items: _allIngredients.map((item) {
+                            return DropdownMenuItem<int>(
+                              value: item['id'] as int,
+                              child: Text(
+                                '${item['name']} (${item['measurement_unit']})',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              final selected = _allIngredients.firstWhere((i) => i['id'] == v);
+                              final selName = selected['name'] as String;
+                              final selBaseUnit = selected['measurement_unit'] as String;
+                              final selUnits = _getAvailableUnits(v, selBaseUnit);
+                              final defaultPack = _supportsVariablePack(selName) && selUnits.contains('pack');
+                              setState(() {
+                                it['ingredient_id'] = v;
+                                it['package_unit'] = defaultPack ? 'pack' : selBaseUnit;
+                                it['conversion_multiplier'] = defaultPack ? _getConversionMultiplier(v, 'pack') : null;
+                                it['usable_duration_days'] = selected['default_usable_days'] ?? 3;
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                      if (availableUnits.length > 1) ...[
+                        const SizedBox(width: 8),
                         Expanded(
-                          flex: 3,
-                          child: DropdownButtonFormField<int>(
-                            value: it['ingredient_id'] as int,
-                            decoration: const InputDecoration(labelText: 'Ingredient', contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
-                            items: _allIngredients.map((item) {
-                              return DropdownMenuItem<int>(
-                                value: item['id'] as int,
-                                child: Text('${item['name']} (${item['measurement_unit']})'),
+                          flex: 2,
+                          child: DropdownButtonFormField<String>(
+                            value: availableUnits.contains(currentPkgUnit) ? currentPkgUnit : baseUnit,
+                            isExpanded: true,
+                            decoration: InputDecoration(
+                              labelText: 'Entry Mode',
+                              labelStyle: TextStyle(color: accentColor, fontWeight: FontWeight.w600),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(color: accentColor, width: 1.3),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: BorderSide(color: accentColor, width: 1.7),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                            items: availableUnits.map((u) {
+                              return DropdownMenuItem<String>(
+                                value: u,
+                                child: Text(_entryModeLabel(u), overflow: TextOverflow.ellipsis),
                               );
                             }).toList(),
                             onChanged: (v) {
                               if (v != null) {
-                                final selected = _allIngredients.firstWhere((i) => i['id'] == v);
-                                final selName = selected['name'] as String;
-                                final selBaseUnit = selected['measurement_unit'] as String;
-                                final selUnits = _getAvailableUnits(v, selBaseUnit);
-                                final defaultPack = _supportsVariablePack(selName) && selUnits.contains('pack');
                                 setState(() {
-                                  it['ingredient_id'] = v;
-                                  it['package_unit'] = defaultPack ? 'pack' : selBaseUnit;
-                                  it['conversion_multiplier'] = defaultPack ? _getConversionMultiplier(v, 'pack') : null;
-                                  it['usable_duration_days'] = selected['default_usable_days'] ?? 3;
-                                });
-                              }
-                            },
-                          ),
-                        ),
-                        if (availableUnits.length > 1) ...[
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 2,
-                            child: DropdownButtonFormField<String>(
-                              value: availableUnits.contains(currentPkgUnit) ? currentPkgUnit : baseUnit,
-                              decoration: const InputDecoration(labelText: 'Unit', contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8)),
-                              items: availableUnits.map((u) {
-                                return DropdownMenuItem<String>(
-                                  value: u,
-                                  child: Text(u),
-                                );
-                              }).toList(),
-                              onChanged: (v) {
-                                if (v != null) {
-                                  setState(() {
-                                    it['package_unit'] = v;
-                                    it['conversion_multiplier'] = (v.toLowerCase() == 'pack' && _supportsVariablePack(ingName))
-                                        ? _getConversionMultiplier(ingId, 'pack')
-                                        : null;
-                                    final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
-                                    final qty = (it['package_quantity'] as num).toDouble();
-                                    if (up > 0) {
-                                      it['total_cost'] = qty * up;
-                                    }
-                                  });
-                                }
-                              },
-                            ),
-                          ),
-                        ],
-                        if (_items.length > 1)
-                          IconButton(
-                            icon: const Icon(Icons.remove_circle_outline, color: AppColors.danger),
-                            onPressed: () => setState(() => _items.removeAt(idx)),
-                          ),
-                      ],
-                    ),
-                    if (multiplier != 1.0 || isVariablePackRow) ...[
-                      const SizedBox(height: 6),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: Text(
-                          () {
-                            final totalCost = (it['total_cost'] as num).toDouble();
-                            final perPiece = stockYield > 0 ? totalCost / stockYield : 0.0;
-                            final baseMsg = 'Yields ${Formatters.number(stockYield)} $baseUnit in stock (${Formatters.number(multiplier)} $baseUnit per $currentPkgUnit)';
-                            return (isVariablePackRow && perPiece > 0)
-                                ? '$baseMsg • ${Formatters.currency(perPiece)} / piece'
-                                : baseMsg;
-                          }(),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    Builder(builder: (context) {
-                      final isDark = Theme.of(context).brightness == Brightness.dark;
-                      final isPerQtyItem = !isVariablePackRow && _isPerQuantityPreferred(ingName);
-                      final double currentQty = (it['package_quantity'] as num).toDouble();
-                      final double currentTotalCost = (it['total_cost'] as num).toDouble();
-                      final double currentUnitPrice = (it['unit_price'] as num?)?.toDouble() ??
-                          (currentQty > 0 && currentTotalCost > 0 ? (currentTotalCost / currentQty) : 0.0);
-
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (isVariablePackRow) ...[
-                            Row(
-                              children: [
-                                Expanded(
-                                  flex: 3,
-                                  child: TextFormField(
-                                    key: ValueKey('packs_${idx}_${it['ingredient_id']}'),
-                                    initialValue: currentQty % 1 == 0 ? currentQty.toInt().toString() : currentQty.toString(),
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: const InputDecoration(
-                                      labelText: 'Packs Count',
-                                      suffixText: 'packs',
-                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    ),
-                                    onChanged: (v) {
-                                      final qty = Formatters.parseDouble(v);
-                                      setState(() {
-                                        it['package_quantity'] = qty;
-                                        final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
-                                        if (up > 0) {
-                                          it['total_cost'] = qty * up;
-                                        }
-                                      });
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 4,
-                                  child: TextFormField(
-                                    key: ValueKey('pack_price_${idx}_${it['ingredient_id']}'),
-                                    initialValue: currentUnitPrice > 0
-                                        ? (currentUnitPrice % 1 == 0 ? currentUnitPrice.toInt().toString() : currentUnitPrice.toStringAsFixed(2))
-                                        : '',
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: const InputDecoration(
-                                      labelText: 'Price per Pack',
-                                      prefixText: 'LKR ',
-                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    ),
-                                    onChanged: (v) {
-                                      final up = Formatters.parseDouble(v);
-                                      setState(() {
-                                        it['unit_price'] = up;
-                                        it['total_cost'] = (it['package_quantity'] as num).toDouble() * up;
-                                      });
-                                    },
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  flex: 4,
-                                  child: TextFormField(
-                                    key: ValueKey('pcs_pack_${idx}_${it['ingredient_id']}'),
-                                    initialValue: multiplier % 1 == 0 ? multiplier.toInt().toString() : multiplier.toString(),
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: const InputDecoration(
-                                      labelText: 'Pieces in a Pack',
-                                      suffixText: 'pcs/pack',
-                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    ),
-                                    onChanged: (v) {
-                                      final pcs = Formatters.parseDouble(v);
-                                      setState(() {
-                                        it['conversion_multiplier'] = pcs;
-                                      });
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 3,
-                                  child: TextFormField(
-                                    key: ValueKey('dur_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
-                                    initialValue: it['usable_duration_days']?.toString() ?? '3',
-                                    keyboardType: TextInputType.number,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Shelf Life',
-                                      suffixText: 'days',
-                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    ),
-                                    onChanged: (v) => it['usable_duration_days'] = Formatters.parseInt(v),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ] else
-                            Row(
-                              children: [
-                                Expanded(
-                                  flex: 3,
-                                  child: TextFormField(
-                                    key: ValueKey('qty_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
-                                    initialValue: it['package_quantity'].toString(),
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
-                                      labelText: 'Quantity',
-                                      suffixText: currentPkgUnit,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    ),
-                                    onChanged: (v) {
-                                      final qty = Formatters.parseDouble(v);
-                                      setState(() {
-                                        it['package_quantity'] = qty;
-                                        final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
-                                        if (up > 0) {
-                                          it['total_cost'] = qty * up;
-                                        }
-                                      });
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 4,
-                                  child: TextFormField(
-                                    key: ValueKey('price_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
-                                    initialValue: currentUnitPrice > 0
-                                        ? (currentUnitPrice % 1 == 0 ? currentUnitPrice.toInt().toString() : currentUnitPrice.toStringAsFixed(2))
-                                        : '',
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: InputDecoration(
-                                      labelText: isPerQtyItem ? _getPerQuantityPriceLabel(ingName) : 'Price per $currentPkgUnit',
-                                      prefixText: 'LKR ',
-                                      suffixText: isPerQtyItem ? 'each' : null,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    ),
-                                    onChanged: (v) {
-                                      final up = Formatters.parseDouble(v);
-                                      setState(() {
-                                        it['unit_price'] = up;
-                                        it['total_cost'] = (it['package_quantity'] as num).toDouble() * up;
-                                      });
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 2,
-                                  child: TextFormField(
-                                    key: ValueKey('dur_${idx}_$currentPkgUnit'),
-                                    initialValue: it['usable_duration_days']?.toString() ?? '3',
-                                    keyboardType: TextInputType.number,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Shelf',
-                                      suffixText: 'days',
-                                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    ),
-                                    onChanged: (v) => it['usable_duration_days'] = Formatters.parseInt(v),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          const SizedBox(height: 8),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () async {
-                              final ctrl = TextEditingController(
-                                text: currentTotalCost > 0 ? currentTotalCost.toStringAsFixed(2) : '',
-                              );
-                              final customTotal = await showDialog<double>(
-                                context: context,
-                                builder: (dlgCtx) => AlertDialog(
-                                  title: Text('Edit Total Cost ($ingName)'),
-                                  content: TextField(
-                                    controller: ctrl,
-                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                    decoration: const InputDecoration(
-                                      labelText: 'Total Cost (LKR)',
-                                      prefixText: 'LKR ',
-                                    ),
-                                  ),
-                                  actions: [
-                                    OutlinedButton(
-                                      onPressed: () => Navigator.pop(dlgCtx),
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-                                        side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
-                                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                                      ),
-                                      child: const Text('Cancel'),
-                                    ),
-                                    ElevatedButton(
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
-                                        foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
-                                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                                      ),
-                                      onPressed: () => Navigator.pop(dlgCtx, Formatters.parseDouble(ctrl.text)),
-                                      child: const Text('Apply', style: TextStyle(fontWeight: FontWeight.bold)),
-                                    ),
-                                  ],
-                                ),
-                              );
-                              if (customTotal != null && customTotal >= 0) {
-                                setState(() {
-                                  it['total_cost'] = customTotal;
-                                  if (currentQty > 0) {
-                                    it['unit_price'] = customTotal / currentQty;
+                                  it['package_unit'] = v;
+                                  it['conversion_multiplier'] = (v.toLowerCase() == 'pack' && _supportsVariablePack(ingName))
+                                      ? _getConversionMultiplier(ingId, 'pack')
+                                      : null;
+                                  final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
+                                  final qty = (it['package_quantity'] as num).toDouble();
+                                  if (up > 0) {
+                                    it['total_cost'] = qty * up;
                                   }
                                 });
                               }
                             },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: isDark ? AppColors.borderDark : AppColors.borderLight),
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Icon(Icons.calculate_outlined, size: 14, color: isDark ? AppColors.highlightYellow : AppColors.primary),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        currentUnitPrice > 0
-                                            ? 'Auto Total (${Formatters.number(currentQty)} × ${Formatters.currency(currentUnitPrice)}):'
-                                            : 'Total Cost:',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-                                        ),
-                                      ),
-                                    ],
+                          ),
+                        ),
+                      ],
+                      if (_items.length > 1)
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline, color: AppColors.danger),
+                          onPressed: () => setState(() => _items.removeAt(idx)),
+                        ),
+                    ],
+                  ),
+                  if (multiplier != 1.0 || isVariablePackRow) ...[
+                    const SizedBox(height: 9),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF241810) : AppColors.surfaceWarm,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: isDark ? const Color(0xFF3E2A1E) : AppColors.borderLight,
+                        ),
+                      ),
+                      child: Text(
+                        () {
+                          final totalCost = (it['total_cost'] as num).toDouble();
+                          final perPiece = stockYield > 0 ? totalCost / stockYield : 0.0;
+                          final shortBase = _shortStockUnit(baseUnit);
+                          final baseMsg =
+                              'Yields ${Formatters.number(stockYield)} $shortBase in stock (${Formatters.number(multiplier)} $shortBase / $currentPkgUnit)';
+                          return (isVariablePackRow && perPiece > 0)
+                              ? '$baseMsg  •  ${Formatters.currency(perPiece)} / pc'
+                              : baseMsg;
+                        }(),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: accentColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 11),
+                  Builder(builder: (context) {
+                    final isPerQtyItem = !isVariablePackRow && _isPerQuantityPreferred(ingName);
+                    final double currentQty = (it['package_quantity'] as num).toDouble();
+                    final double currentTotalCost = (it['total_cost'] as num).toDouble();
+                    final double currentUnitPrice = (it['unit_price'] as num?)?.toDouble() ??
+                        (currentQty > 0 && currentTotalCost > 0 ? (currentTotalCost / currentQty) : 0.0);
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (isVariablePackRow) ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextFormField(
+                                  key: ValueKey('packs_${idx}_${it['ingredient_id']}'),
+                                  initialValue: currentQty % 1 == 0 ? currentQty.toInt().toString() : currentQty.toString(),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Packs Count',
+                                    suffixText: 'packs',
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                   ),
-                                  Row(
-                                    children: [
-                                      Text(
-                                        Formatters.currency(currentTotalCost),
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: isDark ? AppColors.highlightYellow : AppColors.primary,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Icon(Icons.edit_outlined, size: 12, color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
-                                    ],
+                                  onChanged: (v) {
+                                    final qty = Formatters.parseDouble(v);
+                                    setState(() {
+                                      it['package_quantity'] = qty;
+                                      final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
+                                      if (up > 0) {
+                                        it['total_cost'] = qty * up;
+                                      }
+                                    });
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextFormField(
+                                  key: ValueKey('pcs_pack_${idx}_${it['ingredient_id']}'),
+                                  initialValue: multiplier % 1 == 0 ? multiplier.toInt().toString() : multiplier.toString(),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Pieces per Pack',
+                                    suffixText: 'pcs',
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                  onChanged: (v) {
+                                    final pcs = Formatters.parseDouble(v);
+                                    setState(() {
+                                      it['conversion_multiplier'] = pcs;
+                                    });
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 4,
+                                child: TextFormField(
+                                  key: ValueKey('pack_price_${idx}_${it['ingredient_id']}'),
+                                  initialValue: currentUnitPrice > 0
+                                      ? (currentUnitPrice % 1 == 0 ? currentUnitPrice.toInt().toString() : currentUnitPrice.toStringAsFixed(2))
+                                      : '',
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Price per Pack',
+                                    prefixText: 'LKR ',
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                  onChanged: (v) {
+                                    final up = Formatters.parseDouble(v);
+                                    setState(() {
+                                      it['unit_price'] = up;
+                                      it['total_cost'] = (it['package_quantity'] as num).toDouble() * up;
+                                    });
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 3,
+                                child: TextFormField(
+                                  key: ValueKey('dur_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
+                                  initialValue: it['usable_duration_days']?.toString() ?? '3',
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Shelf Life',
+                                    suffixText: 'days',
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                  onChanged: (v) => it['usable_duration_days'] = Formatters.parseInt(v),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ] else ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 3,
+                                child: TextFormField(
+                                  key: ValueKey('qty_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
+                                  initialValue: currentQty % 1 == 0 ? currentQty.toInt().toString() : currentQty.toString(),
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: InputDecoration(
+                                    labelText: 'Quantity',
+                                    suffixText: _shortStockUnit(currentPkgUnit),
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                  onChanged: (v) {
+                                    final qty = Formatters.parseDouble(v);
+                                    setState(() {
+                                      it['package_quantity'] = qty;
+                                      final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
+                                      if (up > 0) {
+                                        it['total_cost'] = qty * up;
+                                      }
+                                    });
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 4,
+                                child: TextFormField(
+                                  key: ValueKey('price_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
+                                  initialValue: currentUnitPrice > 0
+                                      ? (currentUnitPrice % 1 == 0 ? currentUnitPrice.toInt().toString() : currentUnitPrice.toStringAsFixed(2))
+                                      : '',
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: InputDecoration(
+                                    labelText: isPerQtyItem
+                                        ? _getPerQuantityPriceLabel(ingName)
+                                        : 'Price per ${_singularStockUnit(currentPkgUnit)}',
+                                    prefixText: 'LKR ',
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                  onChanged: (v) {
+                                    final up = Formatters.parseDouble(v);
+                                    setState(() {
+                                      it['unit_price'] = up;
+                                      it['total_cost'] = (it['package_quantity'] as num).toDouble() * up;
+                                    });
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                flex: 2,
+                                child: TextFormField(
+                                  key: ValueKey('dur_${idx}_$currentPkgUnit'),
+                                  initialValue: it['usable_duration_days']?.toString() ?? '3',
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Shelf',
+                                    suffixText: 'd',
+                                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                  ),
+                                  onChanged: (v) => it['usable_duration_days'] = Formatters.parseInt(v),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(9),
+                          onTap: () async {
+                            final ctrl = TextEditingController(
+                              text: currentTotalCost > 0 ? currentTotalCost.toStringAsFixed(2) : '',
+                            );
+                            final customTotal = await showDialog<double>(
+                              context: context,
+                              builder: (dlgCtx) => AlertDialog(
+                                title: Text('Edit Total Cost ($ingName)'),
+                                content: TextField(
+                                  controller: ctrl,
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Total Cost (LKR)',
+                                    prefixText: 'LKR ',
+                                  ),
+                                ),
+                                actions: [
+                                  OutlinedButton(
+                                    onPressed: () => Navigator.pop(dlgCtx),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: subColor,
+                                      side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                    ),
+                                    child: const Text('Cancel'),
+                                  ),
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: accentColor,
+                                      foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
+                                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                                    ),
+                                    onPressed: () => Navigator.pop(dlgCtx, Formatters.parseDouble(ctrl.text)),
+                                    child: const Text('Apply', style: TextStyle(fontWeight: FontWeight.bold)),
                                   ),
                                 ],
                               ),
+                            );
+                            if (customTotal != null && customTotal >= 0) {
+                              setState(() {
+                                it['total_cost'] = customTotal;
+                                if (currentQty > 0) {
+                                  it['unit_price'] = customTotal / currentQty;
+                                }
+                              });
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: isDark ? const Color(0xFF22160F) : AppColors.surfaceWarm,
+                              borderRadius: BorderRadius.circular(9),
+                              border: Border.all(
+                                color: isDark ? const Color(0xFF3B281D) : AppColors.borderLight,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(Icons.calculate_outlined, size: 14, color: accentColor),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      currentUnitPrice > 0
+                                          ? 'Auto Total (${Formatters.number(currentQty)} × ${Formatters.currency(currentUnitPrice)}):'
+                                          : 'Total Cost:',
+                                      style: TextStyle(fontSize: 11.5, color: subColor),
+                                    ),
+                                  ],
+                                ),
+                                Row(
+                                  children: [
+                                    Text(
+                                      Formatters.currency(currentTotalCost),
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.bold,
+                                        color: accentColor,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Icon(Icons.edit_outlined, size: 12, color: subColor),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
-                        ],
-                      );
-                    }),
-                  ],
-                ),
+                        ),
+                      ],
+                    );
+                  }),
+                ],
               ),
             );
           }),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _notesController,
-            decoration: const InputDecoration(labelText: 'Notes (Optional)'),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _notesController,
+                  decoration: const InputDecoration(
+                    labelText: 'Notes (Optional)',
+                    hintText: 'e.g. Goldi / Keells',
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1A110C) : AppColors.cardLight,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isDark ? const Color(0xFF3B281D) : AppColors.borderLight,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildPaymentPill('paid', 'Paid', isDark),
+                    const SizedBox(width: 3),
+                    _buildPaymentPill('pending', 'Pending', isDark),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Total Purchase Amount:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+              const Text('Total Stock Value:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
               Text(
                 Formatters.currency(total),
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w800,
-                  color: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary,
+                  color: accentColor,
                 ),
               ),
             ],
@@ -711,17 +777,54 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
             height: 48,
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary,
-                foregroundColor: Theme.of(context).brightness == Brightness.dark ? AppColors.primaryDark : Colors.white,
+                backgroundColor: accentColor,
+                foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
               ),
               onPressed: _isSaving ? null : _savePurchase,
               child: _isSaving
-                  ? CircularProgressIndicator(color: Theme.of(context).brightness == Brightness.dark ? AppColors.primaryDark : Colors.white)
+                  ? CircularProgressIndicator(color: isDark ? AppColors.primaryDark : Colors.white)
                   : const Text('Save & Add to Stock Batches', style: TextStyle(fontWeight: FontWeight.bold)),
             ),
           ),
           const SizedBox(height: 30),
         ],
+      ),
+    );
+  }
+
+  Widget _buildPaymentPill(String value, String label, bool isDark) {
+    final selected = _paymentStatus == value;
+    final selectedBg = value == 'paid'
+        ? (isDark ? const Color(0xFF16361D) : const Color(0xFFDCFCE7))
+        : (isDark ? const Color(0xFF3E2610) : const Color(0xFFFEF3C7));
+    final selectedFg = value == 'paid'
+        ? (isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D))
+        : (isDark ? AppColors.highlightOrange : AppColors.warning);
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(7),
+      onTap: () {
+        if (_paymentStatus != value) {
+          FeedbackService.instance.selectionClick();
+          setState(() => _paymentStatus = value);
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? selectedBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: selected
+                ? selectedFg
+                : (isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+          ),
+        ),
       ),
     );
   }
