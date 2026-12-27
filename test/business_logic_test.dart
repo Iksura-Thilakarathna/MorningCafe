@@ -1947,5 +1947,30 @@ void main() {
       expect((items[1]['stock_quantity'] as num).toDouble(), equals(25.0));
       expect((items[1]['unit_cost'] as num).toDouble(), equals(50.0));
     });
+
+    test('35. PurchaseService auto-generates reference_no when omitted', () async {
+      final ings = await ingredientService.getIngredients();
+      final sausagesId = ings.firstWhere((i) => i['name'] == 'Sausages')['id'] as int;
+
+      final pId = await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Keells Super',
+        items: [
+          {
+            'ingredient_id': sausagesId,
+            'package_quantity': 3.0,
+            'package_unit': 'pack',
+            'conversion_multiplier': 25.0,
+            'total_cost': 1350.0,
+            'usable_duration_days': 7,
+          },
+        ],
+      );
+
+      final created = await purchaseService.getPurchaseById(pId);
+      expect(created, isNotNull);
+      expect((created!['reference_no'] as String), startsWith('PUR-'));
+      expect((created['total_amount'] as num).toDouble(), closeTo(1350.0, 0.001));
+    });
   });
 }

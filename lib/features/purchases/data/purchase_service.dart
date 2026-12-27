@@ -51,7 +51,7 @@ class PurchaseService {
   }
 
   Future<int> createPurchase({
-    required String referenceNo,
+    String? referenceNo,
     required String purchaseDate,
     String? supplierName,
     String paymentStatus = 'paid',
@@ -59,6 +59,10 @@ class PurchaseService {
     String? notes,
   }) async {
     if (items.isEmpty) throw ArgumentError('Purchase must contain at least one item');
+    final trimmedRef = referenceNo?.trim() ?? '';
+    final resolvedRef = trimmedRef.isNotEmpty
+        ? trimmedRef
+        : 'PUR-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(900) + 100}';
 
     // Pre-calculate conversions before transaction to avoid nested DB connection locks
     final resolvedItems = <Map<String, dynamic>>[];
@@ -110,7 +114,7 @@ class PurchaseService {
 
     return await db.transaction((txn) async {
       final purchaseId = await txn.insert('purchases', {
-        'reference_no': referenceNo.trim(),
+        'reference_no': resolvedRef,
         'purchase_date': purchaseDate,
         'supplier_name': supplierName?.trim(),
         'status': 'confirmed',
@@ -165,7 +169,7 @@ class PurchaseService {
           'usable_duration_days': durationDays,
           'usable_end_date': usableEndDate,
           'status': 'active',
-          'notes': 'Purchase #$referenceNo item $itemId',
+          'notes': 'Purchase #$resolvedRef item $itemId',
           'created_at': now,
           'updated_at': now,
         });
@@ -182,7 +186,7 @@ class PurchaseService {
           'movement_date': purchaseDate,
           'reference_type': 'purchase',
           'reference_id': purchaseId,
-          'notes': 'Purchase #$referenceNo stock receipt',
+          'notes': 'Purchase #$resolvedRef stock receipt',
           'created_at': now,
         });
 
@@ -200,8 +204,8 @@ class PurchaseService {
         actionType: 'insert',
         tableName: 'purchases',
         recordId: purchaseId,
-        newValues: {'reference_no': referenceNo, 'amount': totalPurchaseAmount},
-        description: 'Recorded purchase #$referenceNo total LKR $totalPurchaseAmount',
+        newValues: {'reference_no': resolvedRef, 'amount': totalPurchaseAmount},
+        description: 'Recorded purchase #$resolvedRef total LKR $totalPurchaseAmount',
         txn: txn,
       );
 
