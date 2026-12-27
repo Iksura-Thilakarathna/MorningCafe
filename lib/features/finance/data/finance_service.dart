@@ -114,6 +114,58 @@ class FinanceService {
       ''', [startDate, endDate]),
       // 9: Daily Breakdown
       _calculateDailyBreakdown(startDate, endDate),
+      // 10: Ingredient Cost Breakdown (Eggs, Sausages, Buns, etc. consumed in sales)
+      db.rawQuery('''
+        SELECT
+          i.id as ingredient_id,
+          i.name as ingredient_name,
+          COALESCE(i.measurement_unit, iur.unit) as unit,
+          COALESCE(SUM(iur.actual_quantity), 0.0) as quantity_used,
+          COALESCE(SUM(iur.total_cost), 0.0) as total_cost
+        FROM ingredient_usage_records iur
+        JOIN daily_sales ds ON iur.daily_sale_id = ds.id
+        JOIN ingredients i ON iur.ingredient_id = i.id
+        WHERE ds.sale_date >= ? AND ds.sale_date <= ?
+        GROUP BY i.id, i.name, i.measurement_unit
+        ORDER BY total_cost DESC, quantity_used DESC, i.name ASC
+      ''', [startDate, endDate]),
+      // 11: Itemized Additional Income
+      db.rawQuery('''
+        SELECT id, transaction_date, category, description, amount, payment_status, notes
+        FROM additional_income
+        WHERE transaction_date >= ? AND transaction_date <= ?
+        ORDER BY transaction_date DESC, id DESC
+      ''', [startDate, endDate]),
+      // 12: Itemized Operating Expenses
+      db.rawQuery('''
+        SELECT id, expense_date, category, description, amount, payment_status, notes
+        FROM additional_expenses
+        WHERE expense_date >= ? AND expense_date <= ?
+        ORDER BY expense_date DESC, id DESC
+      ''', [startDate, endDate]),
+      // 13: Itemized Stock Wastage
+      db.rawQuery('''
+        SELECT sw.id, sw.wastage_date, i.name as ingredient_name, sw.quantity, sw.unit, sw.total_cost, sw.reason
+        FROM stock_wastage sw
+        JOIN ingredients i ON sw.ingredient_id = i.id
+        WHERE sw.wastage_date >= ? AND sw.wastage_date <= ?
+        ORDER BY sw.wastage_date DESC, sw.id DESC
+      ''', [startDate, endDate]),
+      // 14: Itemized Confirmed Purchases
+      db.rawQuery('''
+        SELECT
+          i.id as ingredient_id,
+          i.name as ingredient_name,
+          i.measurement_unit as unit,
+          COALESCE(SUM(pi.stock_quantity), 0.0) as stock_quantity,
+          COALESCE(SUM(pi.total_cost), 0.0) as total_cost
+        FROM purchase_items pi
+        JOIN purchases p ON pi.purchase_id = p.id
+        JOIN ingredients i ON pi.ingredient_id = i.id
+        WHERE p.purchase_date >= ? AND p.purchase_date <= ? AND p.status = 'confirmed'
+        GROUP BY i.id, i.name, i.measurement_unit
+        ORDER BY total_cost DESC, i.name ASC
+      ''', [startDate, endDate]),
     ]);
 
     final salesRes = batchResults[0];
@@ -126,6 +178,11 @@ class FinanceService {
     final openMoveRes = batchResults[7];
     final periodMoveRes = batchResults[8];
     final dailyBreakdown = batchResults[9];
+    final ingredientCostBreakdown = batchResults[10];
+    final incomeBreakdown = batchResults[11];
+    final expenseBreakdown = batchResults[12];
+    final wastageBreakdown = batchResults[13];
+    final purchaseBreakdown = batchResults[14];
 
     final salesRow = salesRes.first;
     final salesRevenue = (salesRow['total_revenue'] as num).toDouble();
@@ -189,6 +246,11 @@ class FinanceService {
       'cash_outflows': cashOutflows,
       'net_cash_flow': netCashFlow,
       'daily_breakdown': dailyBreakdown,
+      'ingredient_cost_breakdown': ingredientCostBreakdown,
+      'income_breakdown': incomeBreakdown,
+      'expense_breakdown': expenseBreakdown,
+      'wastage_breakdown': wastageBreakdown,
+      'purchase_breakdown': purchaseBreakdown,
     };
   }
 

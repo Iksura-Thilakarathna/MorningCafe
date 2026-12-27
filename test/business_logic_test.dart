@@ -1972,5 +1972,69 @@ void main() {
       expect((created!['reference_no'] as String), startsWith('PUR-'));
       expect((created['total_amount'] as num).toDouble(), closeTo(1350.0, 0.001));
     });
+
+    test('36. FinanceService returns itemized ingredient costs, expenses, income, wastage, and purchases', () async {
+      // Monday to Sunday range
+      const mon = '2026-12-21';
+      const sun = '2026-12-27';
+
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      final sausagesId = ings.firstWhere((i) => i['name'] == 'Sausages')['id'] as int;
+      final eggsId = ings.firstWhere((i) => i['name'] == 'Eggs')['id'] as int;
+      final obunsId = ings.firstWhere((i) => i['name'] == 'Omelette Burger Buns')['id'] as int;
+      final prods = await productService.getProducts();
+      final ssbId = prods.firstWhere((p) => p['name'] == 'Single Sausage Bun')['id'] as int;
+      final omId = prods.firstWhere((p) => p['name'] == 'Omelette Burger')['id'] as int;
+
+      await purchaseService.createPurchase(
+        purchaseDate: mon,
+        supplierName: 'Market',
+        items: [
+          {'ingredient_id': bunsId, 'package_quantity': 10.0, 'package_unit': 'pieces', 'total_cost': 350.0, 'usable_duration_days': 3},
+          {'ingredient_id': sausagesId, 'package_quantity': 10.0, 'package_unit': 'pieces', 'total_cost': 200.0, 'usable_duration_days': 7},
+          {'ingredient_id': eggsId, 'package_quantity': 4.0, 'package_unit': 'pieces', 'total_cost': 160.0, 'usable_duration_days': 7},
+          {'ingredient_id': obunsId, 'package_quantity': 4.0, 'package_unit': 'pieces', 'total_cost': 140.0, 'usable_duration_days': 3},
+        ],
+      );
+
+      await salesService.recordDailySales(
+        saleDate: '2026-12-22',
+        productQuantities: {ssbId: 4, omId: 2},
+      );
+      await incomeExpenseService.recordAdditionalIncome(
+        transactionDate: '2026-12-22',
+        category: 'Other Business Income',
+        description: 'Appa 15',
+        amount: 75.0,
+      );
+      await incomeExpenseService.recordAdditionalExpense(
+        expenseDate: '2026-12-22',
+        category: 'Gas / LP Gas',
+        description: 'Pepper powder',
+        amount: 140.0,
+      );
+
+      final fin = await financeService.calculate(mon, sun);
+      final ingCosts = (fin['ingredient_cost_breakdown'] as List<dynamic>).cast<Map<String, dynamic>>();
+      final expItems = (fin['expense_breakdown'] as List<dynamic>).cast<Map<String, dynamic>>();
+      final incItems = (fin['income_breakdown'] as List<dynamic>).cast<Map<String, dynamic>>();
+      final purItems = (fin['purchase_breakdown'] as List<dynamic>).cast<Map<String, dynamic>>();
+
+      // Seeded recipes: Sausages 4*20=80, Sausage Buns 4*35=140, Eggs 2*40=80, Omelette Buns 2*35=70 -> Sum=370
+      expect(ingCosts.any((e) => e['ingredient_name'] == 'Sausage Buns' && (e['total_cost'] as num).toDouble() == 140.0), isTrue);
+      expect(ingCosts.any((e) => e['ingredient_name'] == 'Sausages' && (e['total_cost'] as num).toDouble() == 80.0), isTrue);
+      expect(ingCosts.any((e) => e['ingredient_name'] == 'Eggs' && (e['total_cost'] as num).toDouble() == 80.0), isTrue);
+      expect(ingCosts.any((e) => e['ingredient_name'] == 'Omelette Burger Buns' && (e['total_cost'] as num).toDouble() == 70.0), isTrue);
+
+      final sumIngCosts = ingCosts.fold<double>(0.0, (s, e) => s + (e['total_cost'] as num).toDouble());
+      expect(sumIngCosts, closeTo((fin['cogs'] as num).toDouble(), 0.001));
+
+      expect(expItems.length, equals(1));
+      expect(expItems.first['description'], equals('Pepper powder'));
+      expect(incItems.length, equals(1));
+      expect(incItems.first['description'], equals('Appa 15'));
+      expect(purItems.length, equals(4));
+    });
   });
 }
