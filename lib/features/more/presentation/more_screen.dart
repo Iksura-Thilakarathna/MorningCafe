@@ -6,7 +6,6 @@ import '../../inventory/presentation/stock_reconciliation_screen.dart';
 import '../../products/presentation/products_screen.dart';
 import '../../purchases/presentation/purchases_screen.dart';
 import '../../recipes/presentation/recipes_screen.dart';
-import '../../reports/presentation/reports_screen.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../wastage/presentation/wastage_screen.dart';
 
@@ -70,13 +69,6 @@ class MoreScreen extends StatelessWidget {
         'icon': Icons.fact_check_outlined,
         'color': isDark ? AppColors.highlightYellow : AppColors.primary,
         'page': const StockReconciliationScreen(),
-      },
-      {
-        'title': 'Weekly Reports & Statements',
-        'subtitle': 'Net Profit, COGS, Cash Flow, PDF & CSV export',
-        'icon': Icons.analytics_outlined,
-        'color': isDark ? AppColors.highlightGreen : AppColors.success,
-        'page': const ReportsScreen(),
       },
       {
         'title': 'Backup & Restore',

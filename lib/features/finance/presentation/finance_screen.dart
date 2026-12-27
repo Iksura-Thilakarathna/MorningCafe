@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../core/services/export_service.dart';
 import '../../../core/services/feedback_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
@@ -22,15 +23,20 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
 
   List<Map<String, dynamic>> _incomeList = [];
   List<Map<String, dynamic>> _expenseList = [];
-  Map<String, dynamic>? _cashFlowData;
-  String _cashFlowFilter = 'This Week';
+  Map<String, dynamic>? _reportData;
+
+  String _activeFilter = 'This Week';
+  late DateTime _startDate;
+  late DateTime _endDate;
+  bool _isFinalized = false;
   bool _isLoading = true;
   int _loadSequence = 0;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
+    _setRangeForFilter('This Week');
     _loadData();
   }
 
@@ -48,39 +54,52 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     }
   }
 
-  (String, String) _getDateRangeForFilter() {
+  void _setRangeForFilter(String filter) {
+    _activeFilter = filter;
     final now = DateTime.now();
-    final today = Formatters.date(now);
-    switch (_cashFlowFilter) {
+    final today = DateTime(now.year, now.month, now.day);
+    final thisMonday = today.subtract(Duration(days: today.weekday - 1));
+
+    switch (filter) {
       case 'Today':
-        return (today, today);
-      case 'Last 7 Days':
-        return (Formatters.date(now.subtract(const Duration(days: 6))), today);
+        _startDate = today;
+        _endDate = today;
+        break;
+      case 'Last Week':
+        // Monday to Sunday of the previous week
+        _startDate = thisMonday.subtract(const Duration(days: 7));
+        _endDate = thisMonday.subtract(const Duration(days: 1));
+        break;
       case 'This Week':
       default:
-        final startOfWeek = now.subtract(Duration(days: now.weekday - 1));
-        return (Formatters.date(startOfWeek), today);
+        // Monday to Sunday of the current week
+        _startDate = thisMonday;
+        _endDate = thisMonday.add(const Duration(days: 6));
+        break;
     }
   }
 
   Future<void> _loadData({bool showLoader = true}) async {
     final seq = ++_loadSequence;
-    if (showLoader || _cashFlowData == null) {
+    if (showLoader || _reportData == null) {
       setState(() => _isLoading = true);
     }
-    final (sDate, eDate) = _getDateRangeForFilter();
+    final sDate = Formatters.date(_startDate);
+    final eDate = Formatters.date(_endDate);
 
     final results = await Future.wait([
       _incomeExpenseService.getIncomeList(),
       _incomeExpenseService.getExpensesList(),
       _financeService.calculate(sDate, eDate),
+      _financeService.getFinalizedPeriod(sDate, eDate),
     ]);
 
     if (mounted && seq == _loadSequence) {
       setState(() {
         _incomeList = results[0] as List<Map<String, dynamic>>;
         _expenseList = results[1] as List<Map<String, dynamic>>;
-        _cashFlowData = results[2] as Map<String, dynamic>;
+        _reportData = results[2] as Map<String, dynamic>;
+        _isFinalized = results[3] != null;
         _isLoading = false;
       });
     }
@@ -432,50 +451,722 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     }
   }
 
+  void _showFinalizeDialog() {
+    final notesCtrl = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        return AlertDialog(
+          title: const Text('Finalize Reporting Period'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Period: ${Formatters.displayDate(Formatters.date(_startDate))} to ${Formatters.displayDate(Formatters.date(_endDate))}',
+                style: TextStyle(fontWeight: FontWeight.bold, color: isDark ? AppColors.textDark : AppColors.darkText),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Finalizing archives this financial statement in the audit ledger.',
+                style: TextStyle(fontSize: 12, color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: notesCtrl,
+                decoration: const InputDecoration(labelText: 'Notes (Optional)'),
+              ),
+            ],
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.pop(ctx),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
+              ),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+                foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
+              ),
+              child: const Text('Lock & Finalize', style: TextStyle(fontWeight: FontWeight.bold)),
+              onPressed: () async {
+                await _financeService.finalizeReport(
+                  Formatters.date(_startDate),
+                  Formatters.date(_endDate),
+                  notesCtrl.text.trim(),
+                );
+                FeedbackService.instance.actionSuccess();
+                if (ctx.mounted) Navigator.pop(ctx);
+                _loadData();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Period finalized and archived!'), backgroundColor: AppColors.success),
+                  );
+                }
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = isDark ? AppColors.highlightYellow : AppColors.primary;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Finance & Operations'),
+        title: const Text('Finance & Statements'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Refresh',
+            onPressed: _loadData,
+          ),
+          IconButton(
+            icon: const Icon(Icons.share_outlined),
+            tooltip: 'Export CSV',
+            onPressed: _reportData == null
+                ? null
+                : () async {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Generating CSV export...')));
+                    await ExportService.exportCsv(_reportData!);
+                    FeedbackService.instance.actionSuccess();
+                  },
+          ),
+          IconButton(
+            icon: const Icon(Icons.picture_as_pdf_outlined),
+            tooltip: 'Export PDF Statement',
+            onPressed: _reportData == null
+                ? null
+                : () async {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Generating PDF statement...')));
+                    await ExportService.exportPdf(_reportData!);
+                    FeedbackService.instance.actionSuccess();
+                  },
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
-          labelColor: isDark ? AppColors.highlightYellow : AppColors.primary,
-          indicatorColor: isDark ? AppColors.highlightYellow : AppColors.primary,
+          labelColor: accent,
+          unselectedLabelColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+          indicatorColor: accent,
+          labelStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
           tabs: const [
+            Tab(text: 'Statement'),
             Tab(text: 'Cash Flow'),
             Tab(text: 'Income'),
             Tab(text: 'Expenses'),
           ],
         ),
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : TabBarView(
-              controller: _tabController,
+      body: Column(
+        children: [
+          _buildTopControlsBar(isDark),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildStatementTab(),
+                      _buildCashFlowTab(),
+                      _buildIncomeTab(),
+                      _buildExpensesTab(),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopControlsBar(bool isDark) {
+    final accent = isDark ? AppColors.highlightYellow : AppColors.primary;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+    final positiveColor = isDark ? AppColors.highlightGreen : AppColors.success;
+    final negativeColor = isDark ? AppColors.highlightRed : AppColors.danger;
+
+    final startStr = Formatters.displayDate(Formatters.date(_startDate));
+    final endStr = Formatters.displayDate(Formatters.date(_endDate));
+    final rangeLabel = _activeFilter == 'Today'
+        ? startStr
+        : '$startStr - $endStr (${_activeFilter == 'Custom' ? 'Custom' : 'Mon to Sun'})';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1A110C) : AppColors.surfaceWarm,
+        border: Border(
+          bottom: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
               children: [
-                _buildCashFlowTab(),
-                _buildIncomeTab(),
-                _buildExpensesTab(),
+                ...['Today', 'This Week', 'Last Week'].map((f) {
+                  final selected = _activeFilter == f;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(
+                        f,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+                          color: selected
+                              ? (isDark ? const Color(0xFF160E0A) : AppColors.darkText)
+                              : (isDark ? AppColors.textDark : subColor),
+                        ),
+                      ),
+                      selected: selected,
+                      selectedColor: isDark ? AppColors.highlightYellow : AppColors.accentGold.withValues(alpha: 0.22),
+                      backgroundColor: isDark ? AppColors.cardDark : AppColors.cardLight,
+                      side: BorderSide(
+                        color: selected
+                            ? (isDark ? AppColors.highlightYellow : AppColors.accentGold)
+                            : (isDark ? AppColors.borderDark : AppColors.borderLight),
+                      ),
+                      onSelected: (val) {
+                        if (val) {
+                          FeedbackService.instance.selectionClick();
+                          _setRangeForFilter(f);
+                          _loadData(showLoader: false);
+                        }
+                      },
+                    ),
+                  );
+                }),
+                OutlinedButton.icon(
+                  icon: Icon(Icons.calendar_today_outlined, size: 14, color: _activeFilter == 'Custom' ? accent : subColor),
+                  label: Text(
+                    'Custom Range',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: _activeFilter == 'Custom' ? FontWeight.bold : FontWeight.normal,
+                      color: _activeFilter == 'Custom' ? accent : (isDark ? AppColors.textDark : AppColors.darkText),
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: _activeFilter == 'Custom'
+                        ? accent.withValues(alpha: 0.14)
+                        : (isDark ? AppColors.cardDark : AppColors.cardLight),
+                    side: BorderSide(
+                      color: _activeFilter == 'Custom'
+                          ? accent
+                          : (isDark ? AppColors.borderDark : AppColors.borderLight),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  ),
+                  onPressed: () async {
+                    final range = await showDateRangePicker(
+                      context: context,
+                      firstDate: DateTime(2025),
+                      lastDate: DateTime.now().add(const Duration(days: 7)),
+                      initialDateRange: DateTimeRange(start: _startDate, end: _endDate),
+                    );
+                    if (range != null) {
+                      FeedbackService.instance.selectionClick();
+                      setState(() {
+                        _startDate = range.start;
+                        _endDate = range.end;
+                        _activeFilter = 'Custom';
+                      });
+                      _loadData(showLoader: false);
+                    }
+                  },
+                ),
               ],
             ),
-      floatingActionButton: FloatingActionButton(
-        backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
-        onPressed: () {
-          if (_tabController.index == 1) {
-            _showAddOrEditIncomeModal();
-          } else {
-            _showAddOrEditExpenseModal();
-          }
-        },
-        child: Icon(Icons.add, color: isDark ? const Color(0xFF160E0A) : Colors.white),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  rangeLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: subColor, fontWeight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                icon: Icon(Icons.add, size: 15, color: positiveColor),
+                label: Text(
+                  'Income',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: positiveColor),
+                ),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: positiveColor.withValues(alpha: 0.12),
+                  side: BorderSide(color: positiveColor.withValues(alpha: 0.5)),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  FeedbackService.instance.selectionClick();
+                  _showAddOrEditIncomeModal();
+                },
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                icon: Icon(Icons.remove, size: 15, color: negativeColor),
+                label: Text(
+                  'Expense',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: negativeColor),
+                ),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: negativeColor.withValues(alpha: 0.12),
+                  side: BorderSide(color: negativeColor.withValues(alpha: 0.5)),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  FeedbackService.instance.selectionClick();
+                  _showAddOrEditExpenseModal();
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatementTab() {
+    if (_reportData == null) return const SizedBox.shrink();
+    final d = _reportData!;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+    final positiveColor = isDark ? AppColors.highlightGreen : AppColors.success;
+    final negativeColor = isDark ? AppColors.highlightRed : AppColors.danger;
+    final warnColor = isDark ? AppColors.highlightOrange : AppColors.warning;
+    final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+
+    final netProfit = (d['net_profit'] as num).toDouble();
+    final salesRevenue = (d['sales_revenue'] as num).toDouble();
+    final additionalIncome = (d['additional_income'] as num).toDouble();
+    final totalIncome = (d['total_business_income'] as num).toDouble();
+    final ingredientCostsTotal = (d['cogs'] as num).toDouble();
+    final grossProfit = (d['gross_profit'] as num).toDouble();
+    final wastageCost = (d['wastage_cost'] as num).toDouble();
+    final operatingExpenses = (d['operating_expenses'] as num).toDouble();
+    final profitMargin = (d['profit_margin'] as num).toDouble();
+
+    final ingredientCosts = (d['ingredient_cost_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+    final incomeItems = (d['income_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+    final expenseItems = (d['expense_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+    final wastageItems = (d['wastage_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+    final purchaseItems = (d['purchase_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+    final productsSold = (d['product_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+    final dailyRows = (d['daily_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_isFinalized)
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: positiveColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: positiveColor.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.lock, size: 16, color: positiveColor),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'This reporting period is finalized and archived.',
+                      style: TextStyle(color: positiveColor, fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          // Main Clean Financial Statement
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Financial Statement',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  Text(
+                    '${Formatters.displayDate(Formatters.date(_startDate))} to ${Formatters.displayDate(Formatters.date(_endDate))}',
+                    style: TextStyle(fontSize: 11.5, color: subColor),
+                  ),
+                  const Divider(height: 20),
+
+                  // 1. Income
+                  _statementRow('Product Sales Revenue', Formatters.currency(salesRevenue)),
+                  _statementRow(
+                    'Additional Business Income',
+                    '+ ${Formatters.currency(additionalIncome)}',
+                    valueColor: positiveColor,
+                  ),
+                  if (incomeItems.isNotEmpty)
+                    ...incomeItems.map((inc) {
+                      final amt = (inc['amount'] as num).toDouble();
+                      return _subDetailRow(
+                        '${inc['description']} (${inc['category']} • ${Formatters.displayDate(inc['transaction_date'] as String)})',
+                        '+ ${Formatters.currency(amt)}',
+                        valueColor: positiveColor,
+                      );
+                    }),
+                  const SizedBox(height: 2),
+                  _statementRow('Total Business Income', Formatters.currency(totalIncome), isBold: true),
+                  const Divider(height: 18),
+
+                  // 2. Detailed Ingredient Costs Used in Sales
+                  _statementRow(
+                    'Ingredient Costs Used in Sales',
+                    '- ${Formatters.currency(ingredientCostsTotal)}',
+                    isBold: true,
+                    valueColor: negativeColor,
+                  ),
+                  if (ingredientCosts.isEmpty)
+                    _subDetailRow('No ingredients consumed from sales in this period', 'LKR 0.00')
+                  else
+                    ...ingredientCosts.map((ic) {
+                      final name = ic['ingredient_name'] as String;
+                      final qty = (ic['quantity_used'] as num).toDouble();
+                      final unit = ic['unit'] as String? ?? '';
+                      final cost = (ic['total_cost'] as num).toDouble();
+                      return _subDetailRow(
+                        '$name (${Formatters.quantity(qty, unit)})',
+                        '- ${Formatters.currency(cost)}',
+                        valueColor: negativeColor,
+                      );
+                    }),
+                  const SizedBox(height: 4),
+                  _statementRow('Gross Profit (Sales - Ingredient Costs)', Formatters.currency(grossProfit), isBold: true),
+                  const Divider(height: 18),
+
+                  // 3. Detailed Stock Wastage
+                  _statementRow(
+                    'Stock Wastage & Losses',
+                    '- ${Formatters.currency(wastageCost)}',
+                    isBold: true,
+                    valueColor: warnColor,
+                  ),
+                  if (wastageItems.isNotEmpty)
+                    ...wastageItems.map((w) {
+                      final cost = (w['total_cost'] as num).toDouble();
+                      final qty = (w['quantity'] as num).toDouble();
+                      return _subDetailRow(
+                        '${w['ingredient_name']} (${Formatters.quantity(qty, w['unit'] as String?)} • ${w['reason']} • ${Formatters.displayDate(w['wastage_date'] as String)})',
+                        '- ${Formatters.currency(cost)}',
+                        valueColor: warnColor,
+                      );
+                    }),
+                  const SizedBox(height: 4),
+
+                  // 4. Detailed Operating Expenses
+                  _statementRow(
+                    'Operating Expenses',
+                    '- ${Formatters.currency(operatingExpenses)}',
+                    isBold: true,
+                    valueColor: negativeColor,
+                  ),
+                  if (expenseItems.isEmpty)
+                    _subDetailRow('No operating expenses recorded in this period', 'LKR 0.00')
+                  else
+                    ...expenseItems.map((ex) {
+                      final amt = (ex['amount'] as num).toDouble();
+                      final status = (ex['payment_status'] as String? ?? 'paid').toUpperCase();
+                      return _subDetailRow(
+                        '${ex['description']} (${ex['category']} • ${Formatters.displayDate(ex['expense_date'] as String)} • $status)',
+                        '- ${Formatters.currency(amt)}',
+                        valueColor: negativeColor,
+                      );
+                    }),
+
+                  const Divider(height: 22, thickness: 1.5),
+                  _statementRow(
+                    'OPERATIONAL NET PROFIT',
+                    Formatters.currency(netProfit),
+                    isBold: true,
+                    fontSize: 15.5,
+                    valueColor: netProfit >= 0 ? positiveColor : negativeColor,
+                  ),
+                  const SizedBox(height: 4),
+                  _statementRow(
+                    'Profit Margin (% of Total Income)',
+                    '${profitMargin.toStringAsFixed(2)}%',
+                    valueColor: subColor,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Inventory Asset Reconciliation & Stock Purchases
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Stock Purchases & Inventory Valuation',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14.5,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Stock bought is tracked as inventory value and deducted as ingredients are sold or wasted.',
+                    style: TextStyle(fontSize: 11, color: subColor),
+                  ),
+                  const Divider(height: 16),
+                  _statementRow('Opening Stock Valuation', Formatters.currency(d['opening_inventory_value'])),
+                  _statementRow(
+                    'Stock Purchases in Period',
+                    '+ ${Formatters.currency(d['total_purchases'])}',
+                    valueColor: accentColor,
+                  ),
+                  if (purchaseItems.isNotEmpty)
+                    ...purchaseItems.map((pi) {
+                      final qty = (pi['stock_quantity'] as num).toDouble();
+                      final cost = (pi['total_cost'] as num).toDouble();
+                      return _subDetailRow(
+                        '${pi['ingredient_name']} (${Formatters.quantity(qty, pi['unit'] as String?)})',
+                        '+ ${Formatters.currency(cost)}',
+                        valueColor: accentColor,
+                      );
+                    }),
+                  _statementRow(
+                    'Ingredient Costs Used in Sales',
+                    '- ${Formatters.currency(ingredientCostsTotal)}',
+                    valueColor: negativeColor,
+                  ),
+                  _statementRow(
+                    'Stock Wastage in Period',
+                    '- ${Formatters.currency(wastageCost)}',
+                    valueColor: warnColor,
+                  ),
+                  const Divider(height: 16),
+                  _statementRow(
+                    'Closing Stock Valuation',
+                    Formatters.currency(d['closing_inventory_value']),
+                    isBold: true,
+                    valueColor: accentColor,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Product Sales Breakdown
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Product Sales Breakdown',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14.5,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  const Divider(height: 16),
+                  if (productsSold.isEmpty)
+                    Text('No product sales recorded in this period.', style: TextStyle(fontSize: 12, color: subColor))
+                  else
+                    ...productsSold.map((p) {
+                      final sold = (p['units_sold'] as num).toInt();
+                      final rev = (p['revenue'] as num).toDouble();
+                      return _statementRow('${p['name']} ($sold sold)', Formatters.currency(rev), valueColor: accentColor);
+                    }),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Daily Breakdown Table
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Daily Breakdown',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14.5,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  const Divider(height: 16),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      columnSpacing: 16,
+                      headingRowHeight: 36,
+                      dataRowMinHeight: 36,
+                      dataRowMaxHeight: 40,
+                      columns: const [
+                        DataColumn(label: Text('Date')),
+                        DataColumn(label: Text('Sales')),
+                        DataColumn(label: Text('Ing. Cost')),
+                        DataColumn(label: Text('Wastage')),
+                        DataColumn(label: Text('Expenses')),
+                        DataColumn(label: Text('Net Profit')),
+                      ],
+                      rows: dailyRows.map((row) {
+                        final net = (row['net_profit'] as num).toDouble();
+                        return DataRow(cells: [
+                          DataCell(Text('${row['day_name']} ${row['date'].toString().substring(5)}')),
+                          DataCell(Text(Formatters.currency(row['sales_revenue']))),
+                          DataCell(Text(Formatters.currency(row['cogs']))),
+                          DataCell(Text(Formatters.currency(row['wastage_cost']))),
+                          DataCell(Text(Formatters.currency(row['operating_expenses']))),
+                          DataCell(Text(
+                            Formatters.currency(net),
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: net >= 0 ? positiveColor : negativeColor,
+                            ),
+                          )),
+                        ]);
+                      }).toList(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          if (!_isFinalized)
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: ElevatedButton.icon(
+                icon: const Icon(Icons.lock_outline),
+                label: const Text('Finalize This Reporting Period', style: TextStyle(fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: accentColor,
+                  foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
+                ),
+                onPressed: _showFinalizeDialog,
+              ),
+            ),
+          const SizedBox(height: 28),
+        ],
+      ),
+    );
+  }
+
+  Widget _statementRow(
+    String label,
+    String value, {
+    bool isBold = false,
+    double fontSize = 13,
+    Color? valueColor,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3.5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: fontSize,
+                fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+                color: isBold
+                    ? (isDark ? AppColors.textDark : AppColors.darkText)
+                    : (isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Text(
+            value,
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              fontSize: fontSize,
+              fontWeight: isBold ? FontWeight.bold : FontWeight.w600,
+              color: valueColor ?? (isDark ? AppColors.textDark : AppColors.darkText),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _subDetailRow(String label, String value, {Color? valueColor}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final muted = isDark ? const Color(0xFFA89685) : AppColors.secondaryText;
+    return Padding(
+      padding: const EdgeInsets.only(left: 10, top: 2, bottom: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Text(
+              '• $label',
+              style: TextStyle(fontSize: 11.5, color: muted),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            value,
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: valueColor ?? muted,
+            ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildCashFlowTab() {
-    if (_cashFlowData == null) return const SizedBox.shrink();
-    final d = _cashFlowData!;
+    if (_reportData == null) return const SizedBox.shrink();
+    final d = _reportData!;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final salesIn = (d['sales_revenue'] as num).toDouble();
     final addlIncIn = (d['received_additional_income'] as num).toDouble();
@@ -486,62 +1177,26 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     final netCash = (d['net_cash_flow'] as num).toDouble();
     final netProfit = (d['net_profit'] as num).toDouble();
 
+    final purchaseItems = (d['purchase_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+    final expenseItems = (d['expense_breakdown'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+
     final positiveColor = isDark ? AppColors.highlightGreen : AppColors.success;
     final negativeColor = isDark ? AppColors.highlightRed : AppColors.danger;
     final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: ['Today', 'This Week', 'Last 7 Days'].map((f) {
-                final selected = _cashFlowFilter == f;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(
-                      f,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-                        color: selected
-                            ? (isDark ? const Color(0xFF160E0A) : AppColors.darkText)
-                            : (isDark ? AppColors.textDark : subColor),
-                      ),
-                    ),
-                    selected: selected,
-                    selectedColor: isDark ? AppColors.highlightYellow : AppColors.accentGold.withValues(alpha: 0.22),
-                    backgroundColor: isDark ? AppColors.cardDark : AppColors.cardLight,
-                    side: BorderSide(
-                      color: selected
-                          ? (isDark ? AppColors.highlightYellow : AppColors.accentGold)
-                          : (isDark ? AppColors.borderDark : AppColors.borderLight),
-                    ),
-                    onSelected: (val) {
-                      if (val) {
-                        FeedbackService.instance.selectionClick();
-                        setState(() => _cashFlowFilter = f);
-                        _loadData(showLoader: false);
-                      }
-                    },
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
-          const SizedBox(height: 12),
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '$_cashFlowFilter Cash Flow Position',
+                    '$_activeFilter Cash Flow Position',
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 15,
@@ -549,43 +1204,45 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                     ),
                   ),
                   const SizedBox(height: 12),
-                  _cashLine('Daily Sales Revenue:', Formatters.currency(salesIn), positiveColor, subColor),
-                  const SizedBox(height: 4),
-                  _cashLine('Additional Income (Received):', Formatters.currency(addlIncIn), positiveColor, subColor),
-                  const SizedBox(height: 6),
-                  _cashLine('Total Cash Inflows:', Formatters.currency(inflows), positiveColor, subColor, boldLabel: true),
+                  _statementRow('Daily Sales Revenue:', Formatters.currency(salesIn), valueColor: positiveColor),
+                  _statementRow('Additional Income (Received):', Formatters.currency(addlIncIn), valueColor: positiveColor),
+                  _statementRow('Total Cash Inflows:', Formatters.currency(inflows), isBold: true, valueColor: positiveColor),
                   const Divider(height: 18),
-                  _cashLine('Paid Stock Purchases:', '- ${Formatters.currency(purOut)}', negativeColor, subColor),
+                  _statementRow('Paid Stock Purchases:', '- ${Formatters.currency(purOut)}', valueColor: negativeColor),
+                  if (purchaseItems.isNotEmpty)
+                    ...purchaseItems.map((pi) {
+                      final qty = (pi['stock_quantity'] as num).toDouble();
+                      final cost = (pi['total_cost'] as num).toDouble();
+                      return _subDetailRow(
+                        '${pi['ingredient_name']} (${Formatters.quantity(qty, pi['unit'] as String?)})',
+                        '- ${Formatters.currency(cost)}',
+                        valueColor: negativeColor,
+                      );
+                    }),
+                  _statementRow('Paid Operating Expenses:', '- ${Formatters.currency(expOut)}', valueColor: negativeColor),
+                  if (expenseItems.where((e) => e['payment_status'] == 'paid').isNotEmpty)
+                    ...expenseItems.where((e) => e['payment_status'] == 'paid').map((ex) {
+                      final amt = (ex['amount'] as num).toDouble();
+                      return _subDetailRow(
+                        '${ex['description']} (${ex['category']})',
+                        '- ${Formatters.currency(amt)}',
+                        valueColor: negativeColor,
+                      );
+                    }),
                   const SizedBox(height: 4),
-                  _cashLine('Paid Operating Expenses:', '- ${Formatters.currency(expOut)}', negativeColor, subColor),
-                  const SizedBox(height: 6),
-                  _cashLine('Total Cash Outflows:', '- ${Formatters.currency(outflows)}', negativeColor, subColor, boldLabel: true),
+                  _statementRow('Total Cash Outflows:', '- ${Formatters.currency(outflows)}', isBold: true, valueColor: negativeColor),
                   const Divider(height: 20),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'NET CASH FLOW:',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: isDark ? AppColors.textDark : AppColors.darkText,
-                        ),
-                      ),
-                      Text(
-                        Formatters.currency(netCash),
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: netCash >= 0 ? positiveColor : negativeColor,
-                        ),
-                      ),
-                    ],
+                  _statementRow(
+                    'NET CASH FLOW:',
+                    Formatters.currency(netCash),
+                    isBold: true,
+                    fontSize: 16.5,
+                    valueColor: netCash >= 0 ? positiveColor : negativeColor,
                   ),
                   if (netCash < 0 && purOut > 0) ...[
                     const SizedBox(height: 8),
                     Text(
-                      'Note: Negative cash flow happens when upfront stock purchases paid in this period exceed cash collected so far; unsold stock remains counted in Closing Stock Value.',
+                      'Note: Negative cash flow happens when upfront stock purchases paid in this period exceed cash collected so far; unsold stock remains counted in Closing Stock Valuation.',
                       style: TextStyle(fontSize: 11, color: subColor),
                     ),
                   ],
@@ -593,7 +1250,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
               ),
             ),
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Card(
             color: isDark ? AppColors.darkInfoBackground : AppColors.infoBackground,
             child: Padding(
@@ -611,7 +1268,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Operational Net Profit (${Formatters.currency(netProfit)}) represents business value generated from sales + income minus consumed ingredients, wastage, and expenses.\nNet Cash Flow (${Formatters.currency(netCash)}) tracks real cash collected minus stock purchases & bills paid.',
+                    'Operational Net Profit (${Formatters.currency(netProfit)}) represents value generated from sales + income minus consumed ingredients, wastage, and expenses.\nNet Cash Flow (${Formatters.currency(netCash)}) tracks real cash collected minus stock purchases & bills paid.',
                     style: TextStyle(
                       fontSize: 11,
                       color: isDark ? AppColors.textDark : AppColors.primaryDark,
@@ -626,29 +1283,9 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     );
   }
 
-  Widget _cashLine(String label, String value, Color valColor, Color labelColor, {bool boldLabel = false}) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: boldLabel ? FontWeight.bold : FontWeight.normal,
-            color: labelColor,
-          ),
-        ),
-        Text(
-          value,
-          style: TextStyle(fontWeight: FontWeight.bold, color: valColor),
-        ),
-      ],
-    );
-  }
-
   Widget _buildIncomeTab() {
     if (_incomeList.isEmpty) {
-      return const Center(child: Text('No additional income recorded. Tap + to add.'));
+      return const Center(child: Text('No additional income recorded. Tap + Income above to add.'));
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return ListView.separated(
@@ -727,7 +1364,7 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
 
   Widget _buildExpensesTab() {
     if (_expenseList.isEmpty) {
-      return const Center(child: Text('No operating expenses recorded. Tap + to add.'));
+      return const Center(child: Text('No operating expenses recorded. Tap - Expense above to add.'));
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return ListView.separated(
