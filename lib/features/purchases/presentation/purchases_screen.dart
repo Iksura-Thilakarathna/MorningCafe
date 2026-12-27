@@ -29,6 +29,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
   final List<Map<String, dynamic>> _items = [];
 
   List<Map<String, dynamic>> _purchaseHistory = [];
+  final Set<int> _expandedPurchaseIds = {};
   bool _isLoading = true;
   bool _isSaving = false;
 
@@ -43,7 +44,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
   Future<void> _loadInitialData() async {
     setState(() => _isLoading = true);
     final ings = await _ingredientService.getIngredients(activeOnly: true);
-    final history = await _purchaseService.getPurchases();
+    final history = await _purchaseService.getPurchasesWithItems();
     final convMap = <int, List<Map<String, dynamic>>>{};
     for (final ing in ings) {
       final id = ing['id'] as int;
@@ -725,50 +726,318 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     );
   }
 
+  String _shortStockUnit(String unit) {
+    final lower = unit.toLowerCase();
+    if (lower == 'pieces' || lower == 'pcs') return 'pcs';
+    if (lower == 'grams' || lower == 'g') return 'g';
+    if (lower == 'litres') return 'L';
+    return unit;
+  }
+
+  String _singularStockUnit(String unit) {
+    final lower = unit.toLowerCase();
+    if (lower == 'pieces' || lower == 'pcs') return 'pc';
+    if (lower == 'grams' || lower == 'g') return 'g';
+    if (lower == 'litres') return 'L';
+    if (lower == 'leaves') return 'leaf';
+    if (lower == 'slices') return 'slice';
+    if (lower == 'packs' || lower == 'pack') return 'pack';
+    return unit;
+  }
+
   Widget _buildPurchaseHistoryTab() {
     if (_purchaseHistory.isEmpty) {
       return const Center(child: Text('No purchase records found.'));
     }
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final subColor = isDark ? const Color(0xFFB39E8C) : AppColors.secondaryText;
+    final qtyColor = isDark ? const Color(0xFFDCD0C4) : AppColors.darkText;
+    final amountColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+
     return ListView.separated(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       itemCount: _purchaseHistory.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (ctx, idx) {
         final p = _purchaseHistory[idx];
         final id = p['id'] as int;
         final ref = p['reference_no'] as String;
         final date = p['purchase_date'] as String;
-        final supplier = p['supplier_name'] ?? 'Direct Market';
+        final rawSupplier = (p['supplier_name'] as String? ?? '').trim();
+        final supplier = rawSupplier.isNotEmpty ? rawSupplier : 'Direct Market';
         final total = (p['total_amount'] as num).toDouble();
         final status = p['status'] as String;
+        final paymentStatus = (p['payment_status'] as String? ?? 'paid').toUpperCase();
+        final notes = (p['notes'] as String? ?? '').trim();
         final isCancelled = status == 'cancelled';
+        final isExpanded = _expandedPurchaseIds.contains(id);
+        final items = (p['items'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
 
-        return Card(
-          child: ListTile(
-            title: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(ref, style: TextStyle(fontWeight: FontWeight.bold, decoration: isCancelled ? TextDecoration.lineThrough : null)),
-                Text(
-                  Formatters.currency(total),
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: isCancelled
-                        ? Colors.grey
-                        : (Theme.of(context).brightness == Brightness.dark ? AppColors.highlightYellow : AppColors.primary),
+        final String titleText;
+        final String qtyLineText;
+        if (items.length == 1) {
+          final item = items.first;
+          titleText = item['ingredient_name'] as String? ?? ref;
+          final stockQty = (item['stock_quantity'] as num).toDouble();
+          final stockUnit = item['stock_unit'] as String? ?? 'pieces';
+          final unitCost = (item['unit_cost'] as num).toDouble();
+          qtyLineText =
+              '${Formatters.number(stockQty)} ${_shortStockUnit(stockUnit)}  •  ${Formatters.currency(unitCost)} / ${_singularStockUnit(stockUnit)}';
+        } else if (items.length > 1) {
+          final firstName = items.first['ingredient_name'] as String? ?? ref;
+          titleText = '$firstName +${items.length - 1} more';
+          final units = items.map((e) => _shortStockUnit(e['stock_unit'] as String? ?? 'pieces')).toSet();
+          final sumQty = items.fold<double>(0.0, (s, e) => s + (e['stock_quantity'] as num).toDouble());
+          qtyLineText = units.length == 1
+              ? '${items.length} items  •  ${Formatters.number(sumQty)} ${units.first} total'
+              : '${items.length} ingredients  •  ${Formatters.displayDate(date)}';
+        } else {
+          titleText = ref;
+          qtyLineText = Formatters.displayDate(date);
+        }
+
+        final statusBg = isCancelled
+            ? (isDark ? const Color(0xFF3A181A) : const Color(0xFFFEE2E2))
+            : (isDark ? const Color(0xFF16361D) : const Color(0xFFDCFCE7));
+        final statusFg = isCancelled
+            ? (isDark ? const Color(0xFFF87171) : AppColors.danger)
+            : (isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D));
+        final statusLabel = isCancelled ? 'Cancelled' : 'Confirmed';
+
+        return Container(
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF1A110C) : AppColors.cardLight,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isDark ? const Color(0xFF3B281D) : AppColors.borderLight,
+              width: 1.0,
+            ),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      titleText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: isCancelled
+                            ? subColor
+                            : (isDark ? AppColors.textDark : AppColors.darkText),
+                        decoration: isCancelled ? TextDecoration.lineThrough : null,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    Formatters.currency(total),
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                      color: isCancelled ? Colors.grey : amountColor,
+                      decoration: isCancelled ? TextDecoration.lineThrough : null,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                qtyLineText,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: qtyColor,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Icon(Icons.storefront_outlined, size: 14, color: subColor),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      'Supplier: $supplier',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, color: subColor),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+                        decoration: BoxDecoration(
+                          color: statusBg,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(color: statusFg, shape: BoxShape.circle),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              statusLabel,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: statusFg,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () {
+                          FeedbackService.instance.selectionClick();
+                          setState(() {
+                            if (isExpanded) {
+                              _expandedPurchaseIds.remove(id);
+                            } else {
+                              _expandedPurchaseIds.add(id);
+                            }
+                          });
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                isExpanded ? 'Less' : 'View more',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark
+                                      ? AppColors.highlightYellow.withValues(alpha: 0.9)
+                                      : AppColors.primary,
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                                size: 15,
+                                color: isDark
+                                    ? AppColors.highlightYellow.withValues(alpha: 0.9)
+                                    : AppColors.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (!isCancelled)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () => _confirmCancelPurchase(id, ref),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color(0xFF241710) : AppColors.surfaceWarm,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: isDark ? const Color(0xFF4D3526) : AppColors.borderLight,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.replay,
+                              size: 14,
+                              color: amountColor,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Reverse',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: isDark ? AppColors.textDark : AppColors.darkText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (isExpanded) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF130C08) : AppColors.surfaceWarm,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: isDark ? const Color(0xFF2F2017) : AppColors.borderLight,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Invoice: #$ref  •  ${Formatters.displayDate(date)}  •  $paymentStatus',
+                        style: TextStyle(fontSize: 11, color: subColor, fontWeight: FontWeight.w600),
+                      ),
+                      if (items.length == 1 &&
+                          (items.first['package_unit'] as String? ?? '') !=
+                              (items.first['stock_unit'] as String? ?? '')) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          'Pack: ${Formatters.number((items.first['package_quantity'] as num).toDouble())} ${items.first['package_unit']} (${Formatters.number((items.first['conversion_multiplier'] as num).toDouble())} ${_shortStockUnit(items.first['stock_unit'] as String? ?? 'pieces')} each)',
+                          style: TextStyle(fontSize: 11, color: subColor),
+                        ),
+                      ],
+                      if (items.length > 1) ...[
+                        const SizedBox(height: 4),
+                        ...items.map((it) {
+                          final iName = it['ingredient_name'] as String? ?? 'Item';
+                          final sQty = (it['stock_quantity'] as num).toDouble();
+                          final sUnit = _shortStockUnit(it['stock_unit'] as String? ?? 'pieces');
+                          final uCost = (it['unit_cost'] as num).toDouble();
+                          final tCost = (it['total_cost'] as num).toDouble();
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 1.5),
+                            child: Text(
+                              '• $iName: ${Formatters.number(sQty)} $sUnit @ ${Formatters.currency(uCost)} = ${Formatters.currency(tCost)}',
+                              style: TextStyle(fontSize: 11, color: qtyColor),
+                            ),
+                          );
+                        }),
+                      ],
+                      if (notes.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text('Notes: $notes', style: TextStyle(fontSize: 11, color: subColor)),
+                      ],
+                    ],
                   ),
                 ),
               ],
-            ),
-            subtitle: Text('Date: $date • Supplier: $supplier\nStatus: ${status.toUpperCase()}'),
-            trailing: isCancelled
-                ? const Text('CANCELLED', style: TextStyle(color: AppColors.danger, fontSize: 10, fontWeight: FontWeight.bold))
-                : IconButton(
-                    icon: const Icon(Icons.cancel_outlined, color: AppColors.secondaryText, size: 20),
-                    tooltip: 'Cancel & Revert Stock',
-                    onPressed: () => _confirmCancelPurchase(id, ref),
-                  ),
+            ],
           ),
         );
       },
@@ -810,6 +1079,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
 
     if (confirmed == true) {
       await _purchaseService.cancelPurchase(purchaseId, 'Cancelled by user');
+      FeedbackService.instance.actionSuccess();
       _loadInitialData();
       if (mounted) {
         await LowStockAlertService.instance.notifyIfLowStock(
