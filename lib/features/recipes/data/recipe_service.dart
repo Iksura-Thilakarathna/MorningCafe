@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:sqflite/sqflite.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/audit_service.dart';
 import '../../../core/utils/formatters.dart';
@@ -148,5 +149,127 @@ class RecipeService {
     }
 
     return usage;
+  }
+
+  Future<double> getMinMarginThreshold() async {
+    final db = await _dbHelper.database;
+    final rows = await db.query(
+      'app_settings',
+      where: 'key = ?',
+      whereArgs: ['min_margin_threshold'],
+    );
+    if (rows.isNotEmpty) {
+      return double.tryParse(rows.first['value'] as String) ?? 30.0;
+    }
+    return 30.0;
+  }
+
+  Future<void> setMinMarginThreshold(double pct) async {
+    final db = await _dbHelper.database;
+    final clamped = pct.clamp(0.0, 95.0);
+    await db.insert(
+      'app_settings',
+      {'key': 'min_margin_threshold', 'value': clamped.toStringAsFixed(1)},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    recipeChanges.value++;
+  }
+
+  Future<double> _resolveLatestIngredientUnitCost(Database db, int ingredientId) async {
+    final latestConfirmed = await db.rawQuery('''
+      SELECT pi.unit_cost
+      FROM purchase_items pi
+      JOIN purchases p ON p.id = pi.purchase_id
+      WHERE pi.ingredient_id = ? AND p.status = 'confirmed'
+      ORDER BY p.purchase_date DESC, pi.id DESC
+      LIMIT 1
+    ''', [ingredientId]);
+    if (latestConfirmed.isNotEmpty) {
+      return (latestConfirmed.first['unit_cost'] as num).toDouble();
+    }
+
+    final ingRow = await db.query(
+      'ingredients',
+      columns: ['last_unit_cost'],
+      where: 'id = ?',
+      whereArgs: [ingredientId],
+    );
+    if (ingRow.isNotEmpty && ingRow.first['last_unit_cost'] != null) {
+      return (ingRow.first['last_unit_cost'] as num).toDouble();
+    }
+
+    final batchRow = await db.query(
+      'stock_batches',
+      columns: ['unit_cost'],
+      where: 'ingredient_id = ?',
+      whereArgs: [ingredientId],
+      orderBy: 'purchase_date DESC, id DESC',
+      limit: 1,
+    );
+    if (batchRow.isNotEmpty) {
+      return (batchRow.first['unit_cost'] as num).toDouble();
+    }
+    return 0.0;
+  }
+
+  /// Calculates live BOM production cost, selling price, unit profit, margin %, and low-margin alert per menu item.
+  Future<List<Map<String, dynamic>>> getLiveProductMargins({String? targetDate}) async {
+    final db = await _dbHelper.database;
+    final threshold = await getMinMarginThreshold();
+    final products = await db.query('products', where: 'is_active = 1', orderBy: 'id ASC');
+    final costCache = <int, double>{};
+    final results = <Map<String, dynamic>>[];
+
+    for (final p in products) {
+      final pid = p['id'] as int;
+      final sellingPrice = (p['selling_price'] as num).toDouble();
+      final recipe = await getRecipeForProduct(pid);
+      Map<String, dynamic>? ver;
+      List<Map<String, dynamic>> items = [];
+      if (recipe != null) {
+        ver = await getActiveRecipeVersion(recipe['id'] as int, targetDate);
+        if (ver != null) {
+          items = await getRecipeItems(ver['id'] as int);
+        }
+      }
+
+      double productionCost = 0.0;
+      final costBreakdown = <Map<String, dynamic>>[];
+      for (final it in items) {
+        final ingId = it['ingredient_id'] as int;
+        final qty = (it['quantity'] as num).toDouble();
+        final unitCost = costCache.putIfAbsent(ingId, () => 0.0) == 0.0
+            ? (costCache[ingId] = await _resolveLatestIngredientUnitCost(db, ingId))
+            : costCache[ingId]!;
+        final lineCost = qty * unitCost;
+        productionCost += lineCost;
+        costBreakdown.add({
+          ...it,
+          'latest_unit_cost': unitCost,
+          'line_cost': lineCost,
+        });
+      }
+
+      final unitProfit = sellingPrice - productionCost;
+      final marginPct = sellingPrice > 0 ? (unitProfit / sellingPrice) * 100.0 : 0.0;
+      final isLowMargin = productionCost > 0 && marginPct < threshold;
+
+      results.add({
+        'product_id': pid,
+        'product_name': p['name'] as String,
+        'description': p['description'] as String? ?? '',
+        'selling_price': sellingPrice,
+        'production_cost': productionCost,
+        'unit_profit': unitProfit,
+        'margin_percent': marginPct,
+        'threshold_percent': threshold,
+        'is_low_margin': isLowMargin,
+        'version_number': ver?['version_number'],
+        'effective_from': ver?['effective_from'],
+        'items': costBreakdown,
+      });
+    }
+
+    return results;
   }
 }

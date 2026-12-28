@@ -23,7 +23,6 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
   final TextEditingController _qtyController = TextEditingController();
   final TextEditingController _costController = TextEditingController();
   final TextEditingController _pcsPerPackController = TextEditingController(text: '10');
-  final TextEditingController _daysController = TextEditingController();
   final TextEditingController _notesController = TextEditingController();
 
   DateTime _stockDate = DateTime.now();
@@ -36,6 +35,15 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
     _loadIngredients();
   }
 
+  @override
+  void dispose() {
+    _qtyController.dispose();
+    _costController.dispose();
+    _pcsPerPackController.dispose();
+    _notesController.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadIngredients() async {
     final list = await _ingredientService.getIngredients(activeOnly: true);
     if (mounted) {
@@ -46,9 +54,6 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
           final name = list.first['name'] as String;
           _unit = list.first['measurement_unit'] as String;
           _entryByPack = _supportsVariablePack(name);
-          if (list.first['default_usable_days'] != null) {
-            _daysController.text = list.first['default_usable_days'].toString();
-          }
         }
         _isLoading = false;
       });
@@ -66,11 +71,6 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
       if (_entryByPack && _pcsPerPackController.text.trim().isEmpty) {
         _pcsPerPackController.text = '10';
       }
-      if (item['default_usable_days'] != null) {
-        _daysController.text = item['default_usable_days'].toString();
-      } else {
-        _daysController.clear();
-      }
     });
   }
 
@@ -80,7 +80,6 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
     final rawQty = Formatters.parseDouble(_qtyController.text);
     final rawCost = Formatters.parseDouble(_costController.text);
     final pcsPerPack = Formatters.parseDouble(_pcsPerPackController.text);
-    final days = _daysController.text.isNotEmpty ? Formatters.parseInt(_daysController.text) : null;
 
     if (rawQty <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Quantity must be greater than zero.')));
@@ -105,7 +104,6 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
         quantity: qty,
         unitCost: unitCost,
         date: Formatters.date(_stockDate),
-        usableDurationDays: days,
         notes: _notesController.text.trim(),
       );
 
@@ -345,15 +343,6 @@ class _OpeningStockScreenState extends State<OpeningStockScreen> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: _daysController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Expected Usable Duration (Optional)',
-                      suffixText: 'days (1-7)',
-                    ),
-                  ),
                   const SizedBox(height: 14),
                   TextField(
                     controller: _notesController,
