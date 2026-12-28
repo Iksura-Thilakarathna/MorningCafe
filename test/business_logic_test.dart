@@ -4,6 +4,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:morning_cafe/core/database/database_helper.dart';
 import 'package:morning_cafe/core/services/auth_service.dart';
 import 'package:morning_cafe/core/services/backup_service.dart';
+import 'package:morning_cafe/core/services/export_service.dart';
 import 'package:morning_cafe/core/services/feedback_service.dart';
 import 'package:morning_cafe/core/services/low_stock_alert_service.dart';
 import 'package:morning_cafe/features/finance/data/finance_service.dart';
@@ -1969,7 +1970,7 @@ void main() {
 
       final created = await purchaseService.getPurchaseById(pId);
       expect(created, isNotNull);
-      expect((created!['reference_no'] as String), startsWith('PUR-'));
+      expect((created!['reference_no'] as String), startsWith('INFLOW-'));
       expect((created['total_amount'] as num).toDouble(), closeTo(1350.0, 0.001));
     });
 
@@ -2035,6 +2036,369 @@ void main() {
       expect(incItems.length, equals(1));
       expect(incItems.first['description'], equals('Appa 15'));
       expect(purItems.length, equals(4));
+    });
+
+    test('37. Phase 1-2: Multi-item inflow, pack conversion, last_unit_cost, and presets', () async {
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      final sausagesId = ings.firstWhere((i) => i['name'] == 'Sausages')['id'] as int;
+
+      final pId = await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Shantha Bakery',
+        paymentTerms: 'credit_14_days',
+        items: [
+          {
+            'ingredient_id': bunsId,
+            'package_quantity': 20.0,
+            'package_unit': 'pieces',
+            'total_cost': 700.0,
+          },
+          {
+            'ingredient_id': sausagesId,
+            'package_quantity': 2.0,
+            'package_unit': 'pack',
+            'conversion_multiplier': 10.0,
+            'total_cost': 778.0,
+          },
+        ],
+      );
+
+      final purchase = await purchaseService.getPurchaseById(pId);
+      expect(purchase!['payment_status'], equals('pending'));
+      expect((purchase['total_amount'] as num).toDouble(), closeTo(1478.0, 0.001));
+
+      expect(await purchaseService.getLatestConfirmedUnitCost(bunsId), closeTo(35.0, 0.001));
+      expect(await purchaseService.getLatestConfirmedUnitCost(sausagesId), closeTo(38.9, 0.001));
+
+      await purchaseService.saveInflowPreset(
+        name: 'Shantha: 20 Sausage Buns',
+        supplierName: 'Shantha Bakery',
+        ingredientId: bunsId,
+        quantity: 20.0,
+        unitPrice: 35.0,
+        unitMode: 'pcs',
+        category: 'Bakery / Savory Buns',
+        paymentTerms: 'cash_on_delivery',
+      );
+      final presets = await purchaseService.getInflowPresets();
+      expect(presets.length, equals(1));
+      expect(presets.first['name'], equals('Shantha: 20 Sausage Buns'));
+    });
+
+    test('38. Phase 2: Price-drift detection returns positive delta above previous confirmed cost', () {
+      expect(PurchaseService.computePriceDrift(35.0, null), isNull);
+      expect(PurchaseService.computePriceDrift(35.0, 35.0), isNull);
+      expect(PurchaseService.computePriceDrift(32.0, 35.0), isNull);
+      expect(PurchaseService.computePriceDrift(40.0, 35.0), closeTo(5.0, 0.001));
+    });
+
+    test('39. Phase 2: Audited reversePurchase updates status/reason, reverses credit, and prevents negative stock', () async {
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      final sausagesId = ings.firstWhere((i) => i['name'] == 'Sausages')['id'] as int;
+      final prods = await productService.getProducts();
+      final ssbId = prods.firstWhere((p) => p['name'] == 'Single Sausage Bun')['id'] as int;
+
+      // Credit purchase of 20 buns from Shantha Bakery -> can reverse cleanly
+      final revId = await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Shantha Bakery',
+        paymentTerms: 'credit_14_days',
+        items: [
+          {
+            'ingredient_id': bunsId,
+            'package_quantity': 20.0,
+            'package_unit': 'pieces',
+            'total_cost': 700.0,
+          },
+        ],
+      );
+      var balances = await purchaseService.getSupplierBalances();
+      expect(
+        (balances.firstWhere((b) => b['supplier_name'] == 'Shantha Bakery')['unpaid_credit_total'] as num).toDouble(),
+        closeTo(700.0, 0.001),
+      );
+
+      await purchaseService.reversePurchase(revId, reason: 'Wrong qty', note: 'Delivered 10 instead');
+      final revRow = await purchaseService.getPurchaseById(revId);
+      expect(revRow!['status'], equals('reversed'));
+      expect(revRow['reversed_at'], isNotNull);
+      expect(revRow['reversal_reason'], equals('Wrong qty: Delivered 10 instead'));
+
+      balances = await purchaseService.getSupplierBalances();
+      expect(balances.where((b) => b['supplier_name'] == 'Shantha Bakery'), isEmpty);
+
+      // New batch + partial consumption via sale -> reversal must fail cleanly without negative stock
+      final partialId = await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Shantha Bakery',
+        paymentTerms: 'cash_on_delivery',
+        items: [
+          {
+            'ingredient_id': bunsId,
+            'package_quantity': 10.0,
+            'package_unit': 'pieces',
+            'total_cost': 350.0,
+          },
+          {
+            'ingredient_id': sausagesId,
+            'package_quantity': 10.0,
+            'package_unit': 'pieces',
+            'total_cost': 350.0,
+          },
+        ],
+      );
+
+      await salesService.recordDailySales(
+        saleDate: '2026-12-27',
+        productQuantities: {ssbId: 2},
+      );
+
+      expect(
+        () => purchaseService.reversePurchase(partialId, reason: 'Damaged'),
+        throwsA(isA<StateError>()),
+      );
+    });
+
+    test('40. Phase 3: BOM Single vs Double Sausage Bun deduction and live margin recalculation', () async {
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      final sausagesId = ings.firstWhere((i) => i['name'] == 'Sausages')['id'] as int;
+      final mayoId = ings.firstWhere((i) => i['name'] == 'Mayonnaise')['id'] as int;
+      final sauceId = ings.firstWhere((i) => i['name'] == 'Tomato Sauce')['id'] as int;
+      final prods = await productService.getProducts();
+      final ssbId = prods.firstWhere((p) => p['name'] == 'Single Sausage Bun')['id'] as int;
+      final dsbId = prods.firstWhere((p) => p['name'] == 'Double Sausage Bun')['id'] as int;
+
+      // Batch 1: Buns 35/pc, Sausages 30/pc, Mayo 1/ml, Sauce 1/ml
+      await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Shantha Bakery',
+        items: [
+          {'ingredient_id': bunsId, 'package_quantity': 20.0, 'package_unit': 'pieces', 'total_cost': 700.0},
+          {'ingredient_id': sausagesId, 'package_quantity': 20.0, 'package_unit': 'pieces', 'total_cost': 600.0},
+          {'ingredient_id': mayoId, 'package_quantity': 200.0, 'package_unit': 'ml', 'total_cost': 200.0},
+          {'ingredient_id': sauceId, 'package_quantity': 200.0, 'package_unit': 'ml', 'total_cost': 200.0},
+        ],
+      );
+
+      var margins = await recipeService.getLiveProductMargins();
+      var ssbMargin = margins.firstWhere((m) => m['product_id'] == ssbId);
+      var dsbMargin = margins.firstWhere((m) => m['product_id'] == dsbId);
+
+      // Single: 35 + 30 + 10 + 10 = 85 -> profit 35 on 120 (29.17% < 30% default threshold)
+      expect((ssbMargin['production_cost'] as num).toDouble(), closeTo(85.0, 0.001));
+      expect((ssbMargin['unit_profit'] as num).toDouble(), closeTo(35.0, 0.001));
+      expect(ssbMargin['is_low_margin'], isTrue);
+
+      // Double: 35 + 60 + 10 + 10 = 115 -> profit 35 on 150
+      expect((dsbMargin['production_cost'] as num).toDouble(), closeTo(115.0, 0.001));
+
+      // Higher sausage purchase (50/pc) immediately increases live BOM production cost
+      await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Goldi',
+        items: [
+          {'ingredient_id': sausagesId, 'package_quantity': 10.0, 'package_unit': 'pieces', 'total_cost': 500.0},
+        ],
+      );
+
+      await recipeService.setMinMarginThreshold(20.0);
+      margins = await recipeService.getLiveProductMargins();
+      ssbMargin = margins.firstWhere((m) => m['product_id'] == ssbId);
+      dsbMargin = margins.firstWhere((m) => m['product_id'] == dsbId);
+
+      // Single now 35 + 50 + 10 + 10 = 105 -> profit 15 (12.5% < 20% threshold)
+      // Double now 35 + 2*50 + 10 + 10 = 155
+      expect((ssbMargin['production_cost'] as num).toDouble(), closeTo(105.0, 0.001));
+      expect((dsbMargin['production_cost'] as num).toDouble(), closeTo(155.0, 0.001));
+      expect(ssbMargin['is_low_margin'], isTrue);
+
+      // Verify BOM deduction on sale: 1 Single + 1 Double deducts 3 sausages total
+      await salesService.recordDailySales(
+        saleDate: '2026-12-27',
+        productQuantities: {ssbId: 1, dsbId: 1},
+      );
+      final usage = await db.query(
+        'ingredient_usage_records',
+        where: 'ingredient_id = ?',
+        whereArgs: [sausagesId],
+      );
+      expect((usage.first['theoretical_quantity'] as num).toDouble(), closeTo(3.0, 0.001));
+    });
+
+    test('41. Phase 3: Batch wastage deducts stock and keeps wastage cost separate from sales COGS', () async {
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      final rollsId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+
+      await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Shantha Bakery',
+        items: [
+          {'ingredient_id': bunsId, 'package_quantity': 10.0, 'package_unit': 'pieces', 'total_cost': 350.0},
+          {'ingredient_id': rollsId, 'package_quantity': 10.0, 'package_unit': 'pieces', 'total_cost': 450.0},
+        ],
+      );
+
+      final wasteCost = await wastageService.recordBatchWastage(
+        [
+          {'ingredient_id': bunsId, 'quantity': 2.0, 'unit': 'pieces'},
+          {'ingredient_id': rollsId, 'quantity': 1.0, 'unit': 'pieces'},
+        ],
+        reason: 'Leftover',
+        wastageDate: '2026-12-27',
+      );
+      expect(wasteCost, closeTo(115.0, 0.001));
+
+      final fin = await financeService.calculate('2026-12-27', '2026-12-27');
+      expect((fin['cogs'] as num).toDouble(), closeTo(0.0, 0.001));
+      expect((fin['wastage_cost'] as num).toDouble(), closeTo(115.0, 0.001));
+    });
+
+    test('42. Phase 4: Prep checklist targets & supplier credit settlement workflow', () async {
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+
+      await inventoryService.setPrepTargetQuantity(bunsId, 40.0);
+      await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Shantha Bakery',
+        paymentTerms: 'credit_14_days',
+        items: [
+          {'ingredient_id': bunsId, 'package_quantity': 15.0, 'package_unit': 'pieces', 'total_cost': 525.0},
+        ],
+      );
+
+      final dash = await inventoryService.getInventoryDashboard('2026-12-27');
+      final bunRow = dash.firstWhere((d) => d['id'] == bunsId);
+      expect((bunRow['prep_target_quantity'] as num).toDouble(), closeTo(40.0, 0.001));
+      expect((bunRow['usable_stock'] as num).toDouble(), closeTo(15.0, 0.001));
+
+      var balances = await purchaseService.getSupplierBalances();
+      final shantha = balances.firstWhere((b) => b['supplier_name'] == 'Shantha Bakery');
+      expect((shantha['unpaid_credit_total'] as num).toDouble(), closeTo(525.0, 0.001));
+      expect((shantha['paid_total'] as num).toDouble(), closeTo(0.0, 0.001));
+
+      await purchaseService.markSupplierCreditSettled('Shantha Bakery');
+      balances = await purchaseService.getSupplierBalances();
+      final settled = balances.firstWhere((b) => b['supplier_name'] == 'Shantha Bakery');
+      expect((settled['unpaid_credit_total'] as num).toDouble(), closeTo(0.0, 0.001));
+      expect((settled['paid_total'] as num).toDouble(), closeTo(525.0, 0.001));
+      expect(settled['last_settled_at'], isNotNull);
+    });
+
+    test('43. Phase 4: Daily Cash vs Bank/QR tender split persists and rolls into FinanceService snapshot', () async {
+      final ings = await ingredientService.getIngredients();
+      final rollsId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+      final prods = await productService.getProducts();
+      final rollsProdId = prods.firstWhere((p) => p['name'] == 'Chinese Rolls')['id'] as int;
+
+      await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Direct Market',
+        items: [
+          {'ingredient_id': rollsId, 'package_quantity': 10.0, 'package_unit': 'pieces', 'total_cost': 500.0},
+        ],
+      );
+
+      // 5 rolls * 120 = 600 revenue -> 400 cash, 200 Bank/QR
+      await salesService.recordDailySales(
+        saleDate: '2026-12-27',
+        productQuantities: {rollsProdId: 5},
+        cashAmount: 400.0,
+        bankQrAmount: 200.0,
+      );
+
+      final fin = await financeService.calculate('2026-12-27', '2026-12-27');
+      expect((fin['sales_revenue'] as num).toDouble(), closeTo(600.0, 0.001));
+      expect((fin['cash_sales'] as num).toDouble(), closeTo(400.0, 0.001));
+      expect((fin['bank_qr_sales'] as num).toDouble(), closeTo(200.0, 0.001));
+      expect((fin['net_profit'] as num).toDouble(), closeTo(350.0, 0.001));
+    });
+
+    test('44. Phase 5: Analytics CSV escaping & flat column integrity across all 4 CSV builders', () async {
+      expect(ExportService.escapeCsvCell('plain'), equals('plain'));
+      expect(ExportService.escapeCsvCell('Shantha, Bakery'), equals('"Shantha, Bakery"'));
+      expect(ExportService.escapeCsvCell('Note "quoted"'), equals('"Note ""quoted"""'));
+
+      final ings = await ingredientService.getIngredients();
+      final rollsId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+      final prods = await productService.getProducts();
+      final rollsProdId = prods.firstWhere((p) => p['name'] == 'Chinese Rolls')['id'] as int;
+
+      final pId = await purchaseService.createPurchase(
+        purchaseDate: '2026-12-27',
+        supplierName: 'Shantha, Bakery',
+        paymentTerms: 'credit_14_days',
+        items: [
+          {'ingredient_id': rollsId, 'package_quantity': 20.0, 'package_unit': 'pieces', 'total_cost': 900.0},
+        ],
+      );
+      await salesService.recordDailySales(
+        saleDate: '2026-12-27',
+        productQuantities: {rollsProdId: 4},
+        cashAmount: 300.0,
+        bankQrAmount: 180.0,
+      );
+      await wastageService.recordWastage(
+        ingredientId: rollsId,
+        quantity: 2.0,
+        reason: 'Leftover',
+        wastageDate: '2026-12-27',
+        notes: 'End of day "extra"',
+      );
+
+      final purchasesCsv = await ExportService.buildPurchasesInflowCsv();
+      expect(purchasesCsv, contains('iso_date,item,supplier,qty_pcs,unit_cost_lkr,total_lkr,payment_terms,status,reversal_reason'));
+      expect(purchasesCsv, contains('2026-12-27,Chinese Rolls,"Shantha, Bakery",20.0,45.00,900.00,credit_14_days,confirmed,'));
+
+      final wastageCsv = await ExportService.buildWastageLogCsv();
+      expect(wastageCsv, contains('iso_date,item,qty_pcs,unit,reason,wastage_cost_lkr,notes'));
+      expect(wastageCsv, contains('2026-12-27,Chinese Rolls,2.0,pieces,Leftover,90.00,"End of day ""extra"""'));
+
+      final salesCsv = await ExportService.buildDailySalesMarginsCsv();
+      expect(salesCsv, contains('iso_date,product,qty_sold,selling_price_lkr,revenue_lkr,cogs_lkr,unit_profit_lkr,margin_pct,cash_lkr,bank_qr_lkr'));
+      expect(salesCsv, contains('2026-12-27,Chinese Rolls,4,120.00,480.00,180.00,75.00,62.50,300.00,180.00'));
+
+      final suppliersCsv = await ExportService.buildSupplierBalancesCsv();
+      expect(suppliersCsv, contains('supplier,payment_terms,confirmed_purchases,paid_lkr,unpaid_credit_lkr,last_purchase_iso_date,settled_at'));
+      expect(suppliersCsv, contains('"Shantha, Bakery",credit_14_days,1,0.00,900.00,2026-12-27,'));
+
+      expect(pId, greaterThan(0));
+    });
+
+    test('45. Chinese Rolls: 15 in stock, 12 sold yesterday + 3 wastage removes all 15 regardless of order', () async {
+      final ings = await ingredientService.getIngredients();
+      final rollsId = ings.firstWhere((i) => i['name'] == 'Chinese Rolls')['id'] as int;
+      final prods = await productService.getProducts();
+      final rollsProdId = prods.firstWhere((p) => p['name'] == 'Chinese Rolls')['id'] as int;
+
+      final yesterday = DateTime.now().subtract(const Duration(days: 1)).toIso8601String().substring(0, 10);
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+
+      // 15 rolls in stock -> 12 sold yesterday -> 3 added to wastage today => 0 left
+      await purchaseService.createPurchase(
+        purchaseDate: yesterday,
+        supplierName: 'Direct Market',
+        items: [
+          {'ingredient_id': rollsId, 'package_quantity': 15.0, 'package_unit': 'pieces', 'total_cost': 750.0},
+        ],
+      );
+      await salesService.recordDailySales(
+        saleDate: yesterday,
+        productQuantities: {rollsProdId: 12},
+      );
+      expect(await inventoryService.getUsableStock(rollsId, today), closeTo(3.0, 0.001));
+
+      await wastageService.recordWastage(
+        ingredientId: rollsId,
+        quantity: 3.0,
+        reason: 'Leftover',
+        wastageDate: today,
+      );
+      expect(await inventoryService.getUsableStock(rollsId, today), closeTo(0.0, 0.001));
     });
   });
 }

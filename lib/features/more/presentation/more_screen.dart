@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../../core/constants/app_constants.dart';
+import '../../../core/services/export_service.dart';
+import '../../../core/services/feedback_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../backup/presentation/backup_screen.dart';
 import '../../ingredients/presentation/ingredients_screen.dart';
-import '../../inventory/presentation/stock_reconciliation_screen.dart';
+import '../../inventory/presentation/prep_checklist_screen.dart';
 import '../../products/presentation/products_screen.dart';
-import '../../purchases/presentation/purchases_screen.dart';
+import '../../purchases/presentation/supplier_balances_screen.dart';
 import '../../recipes/presentation/recipes_screen.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../wastage/presentation/wastage_screen.dart';
@@ -36,39 +40,39 @@ class MoreScreen extends StatelessWidget {
         'page': const ProductsScreen(),
       },
       {
-        'title': 'Product Recipes',
-        'subtitle': 'Formulate recipes and ingredient explosion ratios',
+        'title': 'Recipes & Live Margins',
+        'subtitle': 'BOM ratios, live production costs & margin alerts',
         'icon': Icons.menu_book_outlined,
         'color': isDark ? AppColors.highlightYellow : AppColors.accentGold,
         'page': const RecipesScreen(),
       },
       {
-        'title': 'Purchases & Stock Inflow',
-        'subtitle': 'Record shopping receipts, unit costs & batches',
-        'icon': Icons.shopping_bag_outlined,
-        'color': isDark ? AppColors.highlightYellow : AppColors.info,
-        'page': const PurchasesScreen(),
+        'title': 'Pre-Open Prep Checklist',
+        'subtitle': 'Morning stock targets vs on-hand shortfalls',
+        'icon': Icons.checklist_rtl_rounded,
+        'color': isDark ? AppColors.highlightGreen : AppColors.success,
+        'page': const PrepChecklistScreen(),
+      },
+      {
+        'title': 'Supplier Balances',
+        'subtitle': 'Track paid/COD vs unpaid supplier credit & mark settled',
+        'icon': Icons.storefront_outlined,
+        'color': isDark ? AppColors.highlightOrange : AppColors.warning,
+        'page': const SupplierBalancesScreen(),
       },
       {
         'title': 'Ingredients & Conversions',
-        'subtitle': 'Raw materials, units & packaging multipliers',
+        'subtitle': 'Raw materials, units & pack conversion factors',
         'icon': Icons.egg_alt_outlined,
         'color': isDark ? AppColors.highlightOrange : AppColors.warning,
         'page': const IngredientsScreen(),
       },
       {
-        'title': 'Stock Wastage & Losses',
-        'subtitle': 'Record expired, spoiled or spilled ingredients',
+        'title': 'End-of-Day Wastage Log',
+        'subtitle': '15-second closing log for leftover, damaged or staff meal items',
         'icon': Icons.delete_outline,
         'color': isDark ? AppColors.highlightRed : AppColors.danger,
         'page': const WastageScreen(),
-      },
-      {
-        'title': 'Stock Reconciliation',
-        'subtitle': 'Compare physical counts with system stock',
-        'icon': Icons.fact_check_outlined,
-        'color': isDark ? AppColors.highlightYellow : AppColors.primary,
-        'page': const StockReconciliationScreen(),
       },
       {
         'title': 'Backup & Restore',
@@ -76,6 +80,13 @@ class MoreScreen extends StatelessWidget {
         'icon': Icons.backup_outlined,
         'color': isDark ? AppColors.highlightOrange : AppColors.info,
         'page': const BackupScreen(),
+      },
+      {
+        'title': 'Export Analytics CSVs',
+        'subtitle': 'Share flat CSVs for purchases, wastage, sales margins & suppliers',
+        'icon': Icons.table_chart_outlined,
+        'color': isDark ? AppColors.highlightGreen : AppColors.success,
+        'action': () => _showCsvExportSheet(context),
       },
       {
         'title': 'Settings & Security',
@@ -140,16 +151,13 @@ class MoreScreen extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          'Piliyandala, Sri Lanka',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-                          ),
+                        const Text(
+                          AppConstants.businessLocation,
+                          style: TextStyle(fontSize: 11.5),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Sausage Buns, Burgers & Chinese Rolls',
+                          AppConstants.appTagline,
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -194,7 +202,12 @@ class MoreScreen extends StatelessWidget {
                     color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
                   ),
                   onTap: () {
-                    Navigator.push(context, MaterialPageRoute(builder: (_) => item['page'] as Widget));
+                    final action = item['action'] as VoidCallback?;
+                    if (action != null) {
+                      action();
+                    } else {
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => item['page'] as Widget));
+                    }
                   },
                 ),
               ),
@@ -203,6 +216,79 @@ class MoreScreen extends StatelessWidget {
           const SizedBox(height: 20),
         ],
       ),
+    );
+  }
+
+  void _showCsvExportSheet(BuildContext context) {
+    final csvOptions = [
+      ('purchases_inflow.csv', 'Purchases & Stock Inflow'),
+      ('wastage_log.csv', 'End-of-Day Wastage Log'),
+      ('daily_sales_margins.csv', 'Daily Sales & Product Margins'),
+      ('supplier_balances.csv', 'Supplier Balances & Credit'),
+    ];
+
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        final isDark = Theme.of(sheetCtx).brightness == Brightness.dark;
+        final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'One-Tap Analytics CSV Export',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Flat ISO-date CSVs ready for Excel & pandas',
+                style: TextStyle(fontSize: 12, color: AppColors.subtext(sheetCtx)),
+              ),
+              const SizedBox(height: 12),
+              ...csvOptions.map((opt) {
+                return ListTile(
+                  dense: true,
+                  leading: Icon(Icons.description_outlined, color: accentColor),
+                  title: Text(opt.$1, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text(opt.$2),
+                  trailing: const Icon(Icons.share_outlined, size: 18),
+                  onTap: () async {
+                    await HapticFeedback.lightImpact();
+                    if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                    await ExportService.shareAnalyticsCsvBundle(fileNames: [opt.$1]);
+                    FeedbackService.instance.actionSuccess();
+                  },
+                );
+              }),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: accentColor,
+                    foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
+                  ),
+                  icon: const Icon(Icons.folder_zip_outlined, size: 18),
+                  label: const Text('Export All 4 CSV Files', style: TextStyle(fontWeight: FontWeight.bold)),
+                  onPressed: () async {
+                    await HapticFeedback.lightImpact();
+                    if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                    await ExportService.shareAnalyticsCsvBundle();
+                    FeedbackService.instance.actionSuccess();
+                  },
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
