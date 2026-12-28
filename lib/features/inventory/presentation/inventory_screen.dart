@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/formatters.dart';
+import '../../purchases/presentation/purchases_screen.dart';
 import '../data/inventory_service.dart';
 import 'opening_stock_screen.dart';
+import 'prep_checklist_screen.dart';
 import 'stock_movements_screen.dart';
-import 'stock_reconciliation_screen.dart';
 
 class InventoryScreen extends StatefulWidget {
   final bool isActive;
@@ -184,23 +185,35 @@ class _InventoryScreenState extends State<InventoryScreen> {
       children: [
         Expanded(
           child: OutlinedButton.icon(
-            icon: const Icon(Icons.inventory, size: 16),
-            label: const Text('Opening Stock', style: TextStyle(fontSize: 12)),
-            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10)),
+            icon: const Icon(Icons.add_shopping_cart_outlined, size: 15),
+            label: const Text('Purchase Inflow', style: TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis),
+            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6)),
+            onPressed: () async {
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => const PurchasesScreen()));
+              _loadInventory();
+            },
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: OutlinedButton.icon(
+            icon: const Icon(Icons.inventory, size: 15),
+            label: const Text('Opening Stock', style: TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis),
+            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6)),
             onPressed: () async {
               await Navigator.push(context, MaterialPageRoute(builder: (_) => const OpeningStockScreen()));
               _loadInventory();
             },
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         Expanded(
           child: OutlinedButton.icon(
-            icon: const Icon(Icons.fact_check_outlined, size: 16),
-            label: const Text('Stock Count', style: TextStyle(fontSize: 12)),
-            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10)),
+            icon: const Icon(Icons.checklist_rtl_rounded, size: 15),
+            label: const Text('Prep Check', style: TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis),
+            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6)),
             onPressed: () async {
-              await Navigator.push(context, MaterialPageRoute(builder: (_) => const StockReconciliationScreen()));
+              await Navigator.push(context, MaterialPageRoute(builder: (_) => const PrepChecklistScreen()));
               _loadInventory();
             },
           ),
@@ -228,13 +241,10 @@ class _InventoryScreenState extends State<InventoryScreen> {
     final name = it['name'] as String;
     final unit = it['measurement_unit'] as String;
     final usable = (it['usable_stock'] as num).toDouble();
-    final expired = (it['expired_stock'] as num).toDouble();
     final minStock = (it['min_stock_level'] as num).toDouble();
     final val = (it['inventory_value'] as num).toDouble();
-    final nextExp = it['next_expiry_date'] as String?;
 
     final isLowStock = minStock > 0 && usable <= minStock;
-    final hasExpired = expired > 0.0001;
 
     return Card(
       child: InkWell(
@@ -248,14 +258,19 @@ class _InventoryScreenState extends State<InventoryScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    name,
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                  Expanded(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: isDark ? AppColors.textDark : AppColors.darkText,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 8),
                   Text(
                     Formatters.currency(val),
                     style: TextStyle(
@@ -268,14 +283,18 @@ class _InventoryScreenState extends State<InventoryScreen> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Text(
-                    'Usable: ${Formatters.quantity(usable, unit)}${usable > 0 && val > 0 ? ' • ${Formatters.currency(val / usable)}/${unit == 'pieces' ? 'pc' : unit}' : ''}',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: isLowStock
-                          ? (isDark ? AppColors.highlightRed : AppColors.danger)
-                          : (isDark ? AppColors.textDark : AppColors.darkText),
+                  Flexible(
+                    child: Text(
+                      'Usable: ${Formatters.quantity(usable, unit)}${usable > 0 && val > 0 ? ' • ${Formatters.currency(val / usable)}/${unit == 'pieces' ? 'pc' : unit}' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: isLowStock
+                            ? (isDark ? AppColors.highlightRed : AppColors.danger)
+                            : (isDark ? AppColors.textDark : AppColors.darkText),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -295,36 +314,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
                         ),
                       ),
                     ),
-                  if (hasExpired) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: isDark ? AppColors.darkWarningBackground : const Color(0xFFFFFBEB),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        '${Formatters.quantity(expired, unit)} EXPIRED',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: isDark ? AppColors.highlightOrange : AppColors.warning,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
                 ],
               ),
-              if (nextExp != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  'Next batch expiry: $nextExp',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-                  ),
-                ),
-              ],
             ],
           ),
         ),

@@ -7,7 +7,6 @@ import '../../finance/data/finance_service.dart';
 import '../../inventory/data/inventory_service.dart';
 import '../../purchases/presentation/purchases_screen.dart';
 import '../../sales/presentation/sales_screen.dart';
-import '../../wastage/presentation/wastage_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final Function(int) onNavigateTab;
@@ -606,14 +605,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return min > 0 && usable <= min;
     }).toList();
 
-    final expiringSoon = _inventoryData.where((i) {
-      final exp = i['next_expiry_date'] as String?;
-      if (exp == null) return false;
-      final diff = DateTime.parse(exp).difference(DateTime.now()).inDays;
-      return diff >= 0 && diff <= 2;
-    }).toList();
-
-    if (lowStock.isEmpty && expiringSoon.isEmpty) {
+    if (lowStock.isEmpty) {
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -637,50 +629,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (lowStock.isNotEmpty) ...[
-          Text('Low Stock Alerts', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? AppColors.highlightRed : AppColors.danger)),
-          const SizedBox(height: 6),
-          ...lowStock.map((item) {
-            return Card(
-              color: isDark ? AppColors.darkDangerBackground : const Color(0xFFFEF2F2),
-              margin: const EdgeInsets.only(bottom: 6),
-              child: ListTile(
-                dense: true,
-                leading: Icon(Icons.warning_amber_rounded, color: isDark ? AppColors.highlightRed : AppColors.danger),
-                title: Text(item['name'], style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? AppColors.textDark : AppColors.darkText)),
-                subtitle: Text('Current: ${Formatters.quantity(item['usable_stock'], item['measurement_unit'])} (Min: ${item['min_stock_level']})', style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText)),
-                trailing: TextButton(
-                  child: Text('Restock', style: TextStyle(color: isDark ? AppColors.highlightYellow : AppColors.primary)),
-                  onPressed: () => widget.onNavigateTab(4),
-                ),
+        Text('Low Stock Alerts', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? AppColors.highlightRed : AppColors.danger)),
+        const SizedBox(height: 6),
+        ...lowStock.map((item) {
+          return Card(
+            color: isDark ? AppColors.darkDangerBackground : const Color(0xFFFEF2F2),
+            margin: const EdgeInsets.only(bottom: 6),
+            child: ListTile(
+              dense: true,
+              leading: Icon(Icons.warning_amber_rounded, color: isDark ? AppColors.highlightRed : AppColors.danger),
+              title: Text(item['name'], style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? AppColors.textDark : AppColors.darkText)),
+              subtitle: Text('Current: ${Formatters.quantity(item['usable_stock'], item['measurement_unit'])} (Min: ${item['min_stock_level']})', style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText)),
+              trailing: TextButton(
+                child: Text('Restock', style: TextStyle(color: isDark ? AppColors.highlightYellow : AppColors.primary)),
+                onPressed: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PurchasesScreen(initialIngredientId: item['id'] as int),
+                    ),
+                  );
+                  _loadDashboardData();
+                },
               ),
-            );
-          }),
-        ],
-        if (expiringSoon.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          Text('Expiring Soon (Food Safety)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? AppColors.highlightOrange : AppColors.warning)),
-          const SizedBox(height: 6),
-          ...expiringSoon.map((item) {
-            return Card(
-              color: isDark ? AppColors.darkWarningBackground : const Color(0xFFFFFBEB),
-              margin: const EdgeInsets.only(bottom: 6),
-              child: ListTile(
-                dense: true,
-                leading: Icon(Icons.timer_outlined, color: isDark ? AppColors.highlightOrange : AppColors.warning),
-                title: Text(item['name'], style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? AppColors.textDark : AppColors.darkText)),
-                subtitle: Text('Expires: ${item['next_expiry_date']}', style: TextStyle(color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText)),
-                trailing: TextButton(
-                  child: Text('Wastage', style: TextStyle(color: isDark ? AppColors.highlightRed : AppColors.danger)),
-                  onPressed: () async {
-                    await Navigator.push(context, MaterialPageRoute(builder: (_) => const WastageScreen()));
-                    _loadDashboardData();
-                  },
-                ),
-              ),
-            );
-          }),
-        ],
+            ),
+          );
+        }),
       ],
     );
   }
