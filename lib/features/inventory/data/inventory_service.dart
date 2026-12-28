@@ -493,7 +493,11 @@ class InventoryService {
         i.id,
         i.name,
         i.measurement_unit,
+        i.category,
         i.min_stock_level,
+        i.prep_target_quantity,
+        i.units_per_pack,
+        i.last_unit_cost,
         i.default_storage_info,
         i.is_active,
         COALESCE(SUM(CASE WHEN sb.status = 'active' THEN sb.remaining_quantity ELSE 0 END), 0) as usable_stock,
@@ -544,6 +548,21 @@ class InventoryService {
       total += (b['remaining_quantity'] as num).toDouble();
     }
     return total;
+  }
+
+  /// Updates the pre-open morning target stock quantity for an ingredient.
+  Future<void> setPrepTargetQuantity(int ingredientId, double targetQuantity) async {
+    final db = await _dbHelper.database;
+    final now = DateTime.now().toIso8601String();
+    await db.update(
+      'ingredients',
+      {
+        'prep_target_quantity': targetQuantity < 0 ? 0.0 : targetQuantity,
+        'updated_at': now,
+      },
+      where: 'id = ?',
+      whereArgs: [ingredientId],
+    );
   }
 
   /// Helper to return all batches for an ingredient

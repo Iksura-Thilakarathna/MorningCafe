@@ -760,6 +760,9 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
 
     final netProfit = (d['net_profit'] as num).toDouble();
     final salesRevenue = (d['sales_revenue'] as num).toDouble();
+    final cashSales = (d['cash_sales'] as num?)?.toDouble() ?? salesRevenue;
+    final bankQrSales = (d['bank_qr_sales'] as num?)?.toDouble() ?? 0.0;
+    final totalPurchases = (d['total_purchases'] as num?)?.toDouble() ?? 0.0;
     final additionalIncome = (d['additional_income'] as num).toDouble();
     final totalIncome = (d['total_business_income'] as num).toDouble();
     final ingredientCostsTotal = (d['cogs'] as num).toDouble();
@@ -803,6 +806,52 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                 ],
               ),
             ),
+
+          // Daily / Period Cash & Net Profit Snapshot
+          Card(
+            color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Cash & Net Profit Snapshot',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14.5,
+                          color: isDark ? AppColors.highlightYellow : AppColors.primary,
+                        ),
+                      ),
+                      Text(
+                        '${Formatters.displayDate(Formatters.date(_startDate))} – ${Formatters.displayDate(Formatters.date(_endDate))}',
+                        style: TextStyle(fontSize: 11, color: subColor),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 16),
+                  _statementRow('Total Sales (Cash)', Formatters.currency(cashSales), valueColor: positiveColor),
+                  _statementRow('Total Sales (Bank / QR Transfer)', Formatters.currency(bankQrSales), valueColor: accentColor),
+                  _statementRow('Confirmed Stock Inflows (Purchases)', '- ${Formatters.currency(totalPurchases)}', valueColor: subColor),
+                  _statementRow('Ingredient COGS Consumed', '- ${Formatters.currency(ingredientCostsTotal)}', valueColor: negativeColor),
+                  _statementRow('End-of-Day Wastage Cost', '- ${Formatters.currency(wastageCost)}', valueColor: warnColor),
+                  _statementRow('Extra Daily Expenses', '- ${Formatters.currency(operatingExpenses)}', valueColor: negativeColor),
+                  const Divider(height: 14),
+                  _statementRow(
+                    'Estimated Net Profit',
+                    Formatters.currency(netProfit),
+                    isBold: true,
+                    fontSize: 14.5,
+                    valueColor: netProfit >= 0 ? positiveColor : negativeColor,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
 
           // Main Clean Financial Statement
           Card(

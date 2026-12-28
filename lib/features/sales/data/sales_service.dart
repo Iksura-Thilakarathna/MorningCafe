@@ -94,6 +94,8 @@ class SalesService {
     required String saleDate,
     required Map<int, int> productQuantities,
     Map<int, double>? customActualUsage,
+    double? cashAmount,
+    double? bankQrAmount,
     String? notes,
   }) async {
     final db = await _dbHelper.database;
@@ -111,12 +113,18 @@ class SalesService {
     // Pre-fetch product & recipe data before transaction to avoid nested connection locks
     final prep = await _prepareSaleData(saleDate, productQuantities);
     final now = DateTime.now().toIso8601String();
+    final resolvedBankQr = (bankQrAmount ?? 0.0).clamp(0.0, prep.totalRevenue);
+    final resolvedCash = cashAmount != null
+        ? cashAmount.clamp(0.0, prep.totalRevenue)
+        : (prep.totalRevenue - resolvedBankQr);
 
     return await db.transaction((txn) async {
       final saleId = await txn.insert('daily_sales', {
         'sale_date': saleDate,
         'total_revenue': prep.totalRevenue,
         'total_cogs': 0.0,
+        'cash_amount': resolvedCash,
+        'bank_qr_amount': resolvedBankQr,
         'notes': notes?.trim(),
         'is_reconciled': 0,
         'created_at': now,
@@ -226,6 +234,8 @@ class SalesService {
     required int saleId,
     required Map<int, int> productQuantities,
     Map<int, double>? customActualUsage,
+    double? cashAmount,
+    double? bankQrAmount,
     String? notes,
     bool onlyTodayOrYesterday = false,
   }) async {
@@ -239,6 +249,10 @@ class SalesService {
     }
     final prep = await _prepareSaleData(saleDate, productQuantities);
     final now = DateTime.now().toIso8601String();
+    final resolvedBankQr = (bankQrAmount ?? 0.0).clamp(0.0, prep.totalRevenue);
+    final resolvedCash = cashAmount != null
+        ? cashAmount.clamp(0.0, prep.totalRevenue)
+        : (prep.totalRevenue - resolvedBankQr);
 
     await db.transaction((txn) async {
       // 1. Revert previous stock movements
@@ -318,6 +332,8 @@ class SalesService {
         {
           'total_revenue': prep.totalRevenue,
           'total_cogs': totalCogs,
+          'cash_amount': resolvedCash,
+          'bank_qr_amount': resolvedBankQr,
           'notes': notes?.trim(),
           'updated_at': now,
         },

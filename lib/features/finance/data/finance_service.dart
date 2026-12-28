@@ -34,11 +34,13 @@ class FinanceService {
 
     // Dispatch all financial sub-queries concurrently to minimize platform-channel latency on Android
     final batchResults = await Future.wait([
-      // 0: Sales Revenue & Days
+      // 0: Sales Revenue, Cash/Bank Split & Days
       db.rawQuery('''
         SELECT 
           COALESCE(SUM(total_revenue), 0.0) as total_revenue,
           COALESCE(SUM(total_cogs), 0.0) as total_cogs,
+          COALESCE(SUM(CASE WHEN (cash_amount + bank_qr_amount) > 0.0001 THEN cash_amount ELSE total_revenue END), 0.0) as cash_sales,
+          COALESCE(SUM(bank_qr_amount), 0.0) as bank_qr_sales,
           COUNT(id) as sales_days
         FROM daily_sales
         WHERE sale_date >= ? AND sale_date <= ?
@@ -187,6 +189,8 @@ class FinanceService {
     final salesRow = salesRes.first;
     final salesRevenue = (salesRow['total_revenue'] as num).toDouble();
     final cogs = (salesRow['total_cogs'] as num).toDouble();
+    final cashSales = (salesRow['cash_sales'] as num?)?.toDouble() ?? salesRevenue;
+    final bankQrSales = (salesRow['bank_qr_sales'] as num?)?.toDouble() ?? 0.0;
     final unitsSold = (unitsRes.first['units_sold'] as num).toInt();
     final salesDays = (salesRow['sales_days'] as num).toInt();
 
@@ -225,6 +229,8 @@ class FinanceService {
         'end_date': endDate,
       },
       'sales_revenue': salesRevenue,
+      'cash_sales': cashSales,
+      'bank_qr_sales': bankQrSales,
       'units_sold': unitsSold,
       'sales_days': salesDays,
       'product_breakdown': productRes,

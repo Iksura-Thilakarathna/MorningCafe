@@ -35,6 +35,7 @@ class _SalesScreenState extends State<SalesScreen> {
   bool _isLockedExistingSale = false;
   bool _isCancelledSale = false;
   final TextEditingController _notesController = TextEditingController();
+  final TextEditingController _bankQrController = TextEditingController();
 
   @override
   void initState() {
@@ -59,6 +60,7 @@ class _SalesScreenState extends State<SalesScreen> {
     RecipeService.recipeChanges.removeListener(_onCatalogChanged);
     ProductService.productChanges.removeListener(_onCatalogChanged);
     _notesController.dispose();
+    _bankQrController.dispose();
     super.dispose();
   }
 
@@ -127,6 +129,10 @@ class _SalesScreenState extends State<SalesScreen> {
             _isCancelledSale = notes.startsWith('CANCELLED:');
             _isLockedExistingSale = _isCancelledSale || !SalesService.isEditableSaleDate(dateStr);
             _notesController.text = notes;
+            final savedBankQr = (existingSale['bank_qr_amount'] as num?)?.toDouble() ?? 0.0;
+            _bankQrController.text = savedBankQr > 0
+                ? (savedBankQr % 1 == 0 ? savedBankQr.toInt().toString() : savedBankQr.toStringAsFixed(2))
+                : '';
             for (final item in existingItems) {
               _quantities[item['product_id'] as int] = (item['quantity_sold'] as num).toInt();
             }
@@ -135,6 +141,7 @@ class _SalesScreenState extends State<SalesScreen> {
             _isCancelledSale = false;
             _isLockedExistingSale = false;
             _notesController.clear();
+            _bankQrController.clear();
           }
         } else {
           for (final p in prods) {
@@ -217,6 +224,8 @@ class _SalesScreenState extends State<SalesScreen> {
     final isEditing = _editingSaleId != null;
     final dateStr = Formatters.date(_selectedDate);
     final totalRevenue = _computeTotalRevenue();
+    final bankQrAmount = Formatters.parseDouble(_bankQrController.text).clamp(0.0, totalRevenue);
+    final cashAmount = (totalRevenue - bankQrAmount).clamp(0.0, totalRevenue);
 
     // Confirm dialog
     final confirmed = await showDialog<bool>(
@@ -267,6 +276,8 @@ class _SalesScreenState extends State<SalesScreen> {
           saleId: _editingSaleId!,
           productQuantities: _quantities,
           customActualUsage: _customActualUsage.isNotEmpty ? _customActualUsage : null,
+          cashAmount: cashAmount,
+          bankQrAmount: bankQrAmount,
           notes: _notesController.text,
           onlyTodayOrYesterday: true,
         );
@@ -275,6 +286,8 @@ class _SalesScreenState extends State<SalesScreen> {
           saleDate: dateStr,
           productQuantities: _quantities,
           customActualUsage: _customActualUsage.isNotEmpty ? _customActualUsage : null,
+          cashAmount: cashAmount,
+          bankQrAmount: bankQrAmount,
           notes: _notesController.text,
         );
       }
@@ -594,8 +607,72 @@ class _SalesScreenState extends State<SalesScreen> {
   Widget _buildSaveButton(double totalRevenue) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isEditing = _editingSaleId != null && !_isLockedExistingSale;
+    final bankQr = Formatters.parseDouble(_bankQrController.text).clamp(0.0, totalRevenue);
+    final cashSplit = (totalRevenue - bankQr).clamp(0.0, totalRevenue);
+
     return Column(
       children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Tender Split (Cash vs Bank / QR)',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: isDark ? AppColors.textDark : AppColors.darkText,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Cash Sales',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            Formatters.currency(cashSplit),
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: isDark ? AppColors.highlightGreen : AppColors.success,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _bankQrController,
+                        enabled: !_isLockedExistingSale,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'Bank / QR Transfer',
+                          prefixText: 'LKR ',
+                          hintText: '0.00',
+                          isDense: true,
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
