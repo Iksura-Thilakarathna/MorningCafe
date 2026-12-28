@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../../core/constants/app_constants.dart';
 import '../../../core/services/feedback_service.dart';
 import '../../../core/services/low_stock_alert_service.dart';
 import '../../../core/theme/app_theme.dart';
@@ -7,28 +9,51 @@ import '../../ingredients/data/ingredient_service.dart';
 import '../data/purchase_service.dart';
 
 class PurchasesScreen extends StatefulWidget {
-  const PurchasesScreen({super.key});
+  final int? initialIngredientId;
+  final double? initialQuantity;
+  final String? initialSupplierName;
+
+  const PurchasesScreen({
+    super.key,
+    this.initialIngredientId,
+    this.initialQuantity,
+    this.initialSupplierName,
+  });
 
   @override
   State<PurchasesScreen> createState() => _PurchasesScreenState();
 }
 
 class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProviderStateMixin {
-  late TabController _tabController;
+  late final TabController _tabController;
   final PurchaseService _purchaseService = PurchaseService();
   final IngredientService _ingredientService = IngredientService();
 
-  DateTime _purchaseDate = DateTime.now();
-  final TextEditingController _supplierController = TextEditingController();
+  // Controllers (all disposed in dispose())
+  final TextEditingController _qtyController = TextEditingController(text: '1');
+  final TextEditingController _unitPriceController = TextEditingController();
+  final TextEditingController _unitsPerPackController = TextEditingController(text: '1');
   final TextEditingController _notesController = TextEditingController();
-  String _paymentStatus = 'paid';
+
+  // Narrow ValueNotifiers so high-frequency field edits do not rebuild the whole screen
+  final ValueNotifier<double> _activeQtyNotifier = ValueNotifier<double>(1.0);
+  final ValueNotifier<double> _activeUnitPriceNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> _unitsPerPackNotifier = ValueNotifier<double>(1.0);
+  final ValueNotifier<String> _unitModeNotifier = ValueNotifier<String>('pcs'); // 'pcs' | 'packs'
+  final ValueNotifier<List<Map<String, dynamic>>> _stagedItemsNotifier =
+      ValueNotifier<List<Map<String, dynamic>>>([]);
+
+  DateTime _purchaseDate = DateTime.now();
+  String _selectedSupplier = 'Shantha Bakery';
+  String _selectedCategory = 'Bakery / Savory Buns';
+  String _paymentTerms = AppConstants.paymentTermCod;
+  int? _selectedIngredientId;
+  double? _lastConfirmedPerUnitCost;
 
   List<Map<String, dynamic>> _allIngredients = [];
-  Map<int, List<Map<String, dynamic>>> _conversions = {};
-  final List<Map<String, dynamic>> _items = [];
-
+  List<Map<String, String>> _supplierOptions = List<Map<String, String>>.from(AppConstants.defaultSuppliers);
+  List<Map<String, dynamic>> _presets = [];
   List<Map<String, dynamic>> _purchaseHistory = [];
-  final Set<int> _expandedPurchaseIds = {};
   bool _isLoading = true;
   bool _isSaving = false;
 
@@ -36,124 +61,455 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    if (widget.initialSupplierName != null && widget.initialSupplierName!.trim().isNotEmpty) {
+      _selectedSupplier = widget.initialSupplierName!.trim();
+    }
     _loadInitialData();
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    _qtyController.dispose();
+    _unitPriceController.dispose();
+    _unitsPerPackController.dispose();
+    _notesController.dispose();
+    _activeQtyNotifier.dispose();
+    _activeUnitPriceNotifier.dispose();
+    _unitsPerPackNotifier.dispose();
+    _unitModeNotifier.dispose();
+    _stagedItemsNotifier.dispose();
+    super.dispose();
   }
 
   Future<void> _loadInitialData() async {
     setState(() => _isLoading = true);
     final ings = await _ingredientService.getIngredients(activeOnly: true);
     final history = await _purchaseService.getPurchasesWithItems();
-    final convMap = <int, List<Map<String, dynamic>>>{};
-    for (final ing in ings) {
-      final id = ing['id'] as int;
-      convMap[id] = await _ingredientService.getConversions(id);
-    }
+    final presets = await _purchaseService.getInflowPresets();
 
-    if (mounted) {
-      setState(() {
-        _allIngredients = ings;
-        _conversions = convMap;
-        _purchaseHistory = history;
-        if (ings.isNotEmpty && _items.isEmpty) {
-          _addItemRow();
-        }
-        _isLoading = false;
-      });
-    }
-  }
-
-  List<String> _getAvailableUnits(int ingredientId, String baseUnit) {
-    final list = <String>[baseUnit];
-    final convs = _conversions[ingredientId] ?? [];
-    for (final c in convs) {
-      final u = c['purchase_unit'] as String;
-      if (!list.contains(u)) {
-        list.add(u);
+    final supplierMap = <String, String>{
+      for (final s in AppConstants.defaultSuppliers) s['name']!: s['subtitle']!,
+    };
+    for (final p in history) {
+      final raw = (p['supplier_name'] as String? ?? '').trim();
+      if (raw.isNotEmpty && !supplierMap.containsKey(raw)) {
+        supplierMap[raw] = 'Saved Supplier';
       }
     }
-    return list;
-  }
 
-  double _getConversionMultiplier(int ingredientId, String packageUnit) {
-    final convs = _conversions[ingredientId] ?? [];
-    for (final c in convs) {
-      if ((c['purchase_unit'] as String).toLowerCase() == packageUnit.toLowerCase()) {
-        return (c['multiplier'] as num).toDouble();
-      }
+    int? targetId = widget.initialIngredientId ?? _selectedIngredientId;
+    if (targetId == null || !ings.any((i) => i['id'] == targetId)) {
+      targetId = ings.isNotEmpty ? ings.first['id'] as int : null;
     }
-    return 1.0;
-  }
 
-  bool _isPerQuantityPreferred(String name) {
-    final lower = name.toLowerCase();
-    return lower.contains('bun') || lower.contains('egg') || lower.contains('roll');
-  }
-
-  bool _supportsVariablePack(String name) {
-    final lower = name.toLowerCase();
-    return (lower.contains('sausage') && !lower.contains('bun')) || lower.contains('roll');
-  }
-
-  String _getPerQuantityPriceLabel(String name) {
-    final lower = name.toLowerCase();
-    if (lower.contains('sausage bun')) return 'Price per Sausage Bun';
-    if (lower.contains('burger bun')) return 'Price per Burger Bun';
-    if (lower.contains('egg')) return 'Price per Egg';
-    if (lower.contains('roll')) return 'Price per Roll';
-    if (lower.contains('bun')) return 'Price per Bun';
-    return 'Price per Unit (LKR)';
-  }
-
-  void _addItemRow() {
-    if (_allIngredients.isEmpty) return;
-    final firstIng = _allIngredients.first;
-    final ingId = firstIng['id'] as int;
-    final name = firstIng['name'] as String;
-    final baseUnit = firstIng['measurement_unit'] as String;
-    final units = _getAvailableUnits(ingId, baseUnit);
-    final usePack = _supportsVariablePack(name) && units.contains('pack');
+    if (!mounted) return;
     setState(() {
-      _items.add({
-        'ingredient_id': ingId,
-        'package_quantity': 1.0,
-        'package_unit': usePack ? 'pack' : baseUnit,
-        'conversion_multiplier': usePack ? _getConversionMultiplier(ingId, 'pack') : null,
-        'unit_price': 0.0,
-        'total_cost': 0.0,
-        'usable_duration_days': firstIng['default_usable_days'] ?? 3,
-        'use_by_date': null,
-      });
+      _allIngredients = ings;
+      _supplierOptions = supplierMap.entries
+          .map((e) => {'name': e.key, 'subtitle': e.value})
+          .toList();
+      if (!supplierMap.containsKey(_selectedSupplier) && _supplierOptions.isNotEmpty) {
+        _selectedSupplier = _supplierOptions.first['name']!;
+      }
+      _presets = presets;
+      _purchaseHistory = history;
+      _isLoading = false;
     });
+
+    if (targetId != null) {
+      await _selectIngredient(targetId, initialQtyOverride: widget.initialQuantity);
+    }
   }
 
-  double _calculateTotal() {
+  Future<void> _selectIngredient(
+    int ingredientId, {
+    double? initialQtyOverride,
+    String? forceUnitMode,
+    double? forceUnitPrice,
+    double? forceUnitsPerPack,
+  }) async {
+    final ing = _allIngredients.firstWhere(
+      (i) => i['id'] == ingredientId,
+      orElse: () => _allIngredients.first,
+    );
+    final category = (ing['category'] as String? ?? '').trim();
+    final dbUnitsPerPack = (ing['units_per_pack'] as num?)?.toDouble() ?? 1.0;
+    final upp = (forceUnitsPerPack != null && forceUnitsPerPack > 0)
+        ? forceUnitsPerPack
+        : (dbUnitsPerPack > 0 ? dbUnitsPerPack : 1.0);
+    final lastCost = await _purchaseService.getLatestConfirmedUnitCost(ingredientId);
+
+    if (!mounted) return;
+    final defaultQty = (initialQtyOverride != null && initialQtyOverride > 0)
+        ? initialQtyOverride
+        : (_activeQtyNotifier.value > 0 ? _activeQtyNotifier.value : 1.0);
+    final resolvedMode = forceUnitMode ?? (upp > 1.0 ? 'packs' : 'pcs');
+
+    setState(() {
+      _selectedIngredientId = ingredientId;
+      _lastConfirmedPerUnitCost = lastCost;
+      if (category.isNotEmpty) {
+        _selectedCategory = category;
+      }
+    });
+
+    _unitModeNotifier.value = resolvedMode;
+    _unitsPerPackNotifier.value = upp;
+    _unitsPerPackController.text = upp % 1 == 0 ? upp.toInt().toString() : upp.toString();
+
+    _setQuantity(defaultQty, triggerHaptic: false);
+    if (forceUnitPrice != null && forceUnitPrice > 0) {
+      _setUnitPrice(forceUnitPrice);
+    } else if (lastCost != null && lastCost > 0) {
+      final displayedPrice = resolvedMode == 'packs' ? (lastCost * upp) : lastCost;
+      _setUnitPrice(displayedPrice);
+    } else {
+      _unitPriceController.clear();
+      _activeUnitPriceNotifier.value = 0.0;
+    }
+  }
+
+  void _setUnitMode(String mode) {
+    if (_unitModeNotifier.value == mode) return;
+    FeedbackService.instance.selectionClick();
+    final oldPrice = _activeUnitPriceNotifier.value;
+    final upp = _unitsPerPackNotifier.value > 0 ? _unitsPerPackNotifier.value : 1.0;
+    _unitModeNotifier.value = mode;
+    if (oldPrice > 0 && upp > 1.0) {
+      final converted = mode == 'packs' ? (oldPrice * upp) : (oldPrice / upp);
+      _setUnitPrice(converted);
+    }
+  }
+
+  void _setUnitPrice(double price) {
+    final text = price > 0
+        ? (price % 1 == 0 ? price.toInt().toString() : price.toStringAsFixed(2))
+        : '';
+    if (_unitPriceController.text != text) {
+      _unitPriceController.text = text;
+    }
+    _activeUnitPriceNotifier.value = price > 0 ? price : 0.0;
+  }
+
+  void _setQuantity(double qty, {bool triggerHaptic = true}) {
+    final clamped = qty < 0 ? 0.0 : qty;
+    final text = clamped % 1 == 0 ? clamped.toInt().toString() : clamped.toString();
+    if (_qtyController.text != text) {
+      _qtyController.text = text;
+      _qtyController.selection = TextSelection.collapsed(offset: text.length);
+    }
+    _activeQtyNotifier.value = clamped;
+    if (triggerHaptic) {
+      FeedbackService.instance.selectionClick();
+    }
+  }
+
+  Map<String, dynamic>? get _selectedIngredient {
+    if (_selectedIngredientId == null) return null;
+    for (final ing in _allIngredients) {
+      if (ing['id'] == _selectedIngredientId) return ing;
+    }
+    return null;
+  }
+
+  String _shortUnit(String unit) {
+    final lower = unit.toLowerCase();
+    if (lower == 'pieces' || lower == 'pcs') return 'pcs';
+    if (lower == 'grams' || lower == 'g') return 'g';
+    if (lower == 'litres') return 'L';
+    return unit;
+  }
+
+  String _singularUnit(String unit) {
+    final lower = unit.toLowerCase();
+    if (lower == 'pieces' || lower == 'pcs') return 'pc';
+    if (lower == 'grams' || lower == 'g') return 'g';
+    if (lower == 'litres') return 'L';
+    if (lower == 'leaves') return 'leaf';
+    if (lower == 'slices') return 'slice';
+    return unit;
+  }
+
+  IconData _iconForIngredient(String name, String category) {
+    final lower = '${name.toLowerCase()} ${category.toLowerCase()}';
+    if (lower.contains('bun') || lower.contains('bread') || lower.contains('bakery')) {
+      return Icons.bakery_dining_outlined;
+    }
+    if (lower.contains('sausage') || lower.contains('meat') || lower.contains('roll')) {
+      return Icons.lunch_dining_outlined;
+    }
+    if (lower.contains('egg')) {
+      return Icons.egg_outlined;
+    }
+    if (lower.contains('salad') || lower.contains('tomato') || lower.contains('produce')) {
+      return Icons.eco_outlined;
+    }
+    return Icons.inventory_2_outlined;
+  }
+
+  double _effectivePerPieceCost(double enteredPrice, String unitMode, double unitsPerPack) {
+    if (enteredPrice <= 0) return 0.0;
+    if (unitMode == 'packs' && unitsPerPack > 0) {
+      return enteredPrice / unitsPerPack;
+    }
+    return enteredPrice;
+  }
+
+  Map<String, dynamic>? _buildCurrentLineItem() {
+    final ing = _selectedIngredient;
+    if (ing == null) return null;
+    final qty = _activeQtyNotifier.value;
+    final enteredPrice = _activeUnitPriceNotifier.value;
+    final unitMode = _unitModeNotifier.value;
+    final upp = _unitsPerPackNotifier.value > 0 ? _unitsPerPackNotifier.value : 1.0;
+
+    if (qty <= 0 || enteredPrice <= 0) return null;
+    if (unitMode == 'packs' && upp <= 0) return null;
+
+    final baseUnit = ing['measurement_unit'] as String? ?? 'pieces';
+    final isPack = unitMode == 'packs';
+    final usableQty = isPack ? (qty * upp) : qty;
+    final totalCost = qty * enteredPrice;
+    final perPiecePrice = usableQty > 0 ? (totalCost / usableQty) : 0.0;
+
+    return {
+      'ingredient_id': ing['id'] as int,
+      'ingredient_name': ing['name'] as String,
+      'package_quantity': qty,
+      'package_unit': isPack ? 'pack' : baseUnit,
+      'conversion_multiplier': isPack ? upp : 1.0,
+      'usable_stock_qty': usableQty,
+      'unit_price': perPiecePrice,
+      'entered_price': enteredPrice,
+      'total_cost': totalCost,
+      'category': _selectedCategory,
+      'stock_unit': baseUnit,
+    };
+  }
+
+  void _stageCurrentItem() {
+    final lineItem = _buildCurrentLineItem();
+    if (lineItem == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a valid quantity and unit price above zero to stage this item.')),
+      );
+      return;
+    }
+
+    final ing = _selectedIngredient!;
+    final staged = List<Map<String, dynamic>>.from(_stagedItemsNotifier.value)..add(lineItem);
+    _stagedItemsNotifier.value = staged;
+    FeedbackService.instance.selectionClick();
+
+    final currentIdx = _allIngredients.indexWhere((i) => i['id'] == ing['id']);
+    final nextIng = _allIngredients.length > 1
+        ? _allIngredients[(currentIdx + 1) % _allIngredients.length]
+        : ing;
+    _setQuantity(1, triggerHaptic: false);
+    _selectIngredient(nextIng['id'] as int, initialQtyOverride: 1);
+  }
+
+  void _removeStagedItem(int index) {
+    final staged = List<Map<String, dynamic>>.from(_stagedItemsNotifier.value);
+    if (index >= 0 && index < staged.length) {
+      staged.removeAt(index);
+      _stagedItemsNotifier.value = staged;
+      FeedbackService.instance.selectionClick();
+    }
+  }
+
+  double _computeGrandTotal(List<Map<String, dynamic>> staged, double activeQty, double activePrice) {
     double sum = 0.0;
-    for (final it in _items) {
+    for (final it in staged) {
       sum += (it['total_cost'] as num).toDouble();
+    }
+    if (activeQty > 0 && activePrice > 0) {
+      sum += activeQty * activePrice;
     }
     return sum;
   }
 
-  Future<void> _savePurchase() async {
-    if (_items.isEmpty) return;
+  Future<void> _applyPreset(Map<String, dynamic> preset) async {
+    await HapticFeedback.lightImpact();
+    FeedbackService.instance.selectionClick();
+    final supplier = preset['supplier_name'] as String? ?? 'Shantha Bakery';
+    final ingId = preset['ingredient_id'] as int;
+    final qty = (preset['quantity'] as num).toDouble();
+    final price = (preset['unit_price'] as num).toDouble();
+    final mode = preset['unit_mode'] as String? ?? 'pcs';
+    final cat = preset['category'] as String? ?? _selectedCategory;
+    final terms = preset['payment_terms'] as String? ?? AppConstants.paymentTermCod;
 
-    for (final it in _items) {
-      final qty = (it['package_quantity'] as num).toDouble();
-      final cost = (it['total_cost'] as num).toDouble();
-      final ingId = it['ingredient_id'] as int;
-      final ing = _allIngredients.firstWhere(
-        (i) => i['id'] == ingId,
-        orElse: () => {'name': ''},
-      );
-      final isVarPack = _supportsVariablePack(ing['name'] as String? ?? '') &&
-          (it['package_unit'] as String? ?? '').toLowerCase() == 'pack';
-      final pcsPerPack = (it['conversion_multiplier'] as num?)?.toDouble() ?? 0.0;
-      if (qty <= 0 || cost < 0 || (isVarPack && pcsPerPack <= 0)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Please enter valid quantities, pack sizes, and costs for all items.')),
-        );
-        return;
+    if (!mounted) return;
+    setState(() {
+      if (!_supplierOptions.any((s) => s['name'] == supplier)) {
+        _supplierOptions = [
+          {'name': supplier, 'subtitle': 'Saved Supplier'},
+          ..._supplierOptions,
+        ];
       }
+      _selectedSupplier = supplier;
+      _selectedCategory = cat;
+      _paymentTerms = terms;
+    });
+
+    await _selectIngredient(
+      ingId,
+      initialQtyOverride: qty,
+      forceUnitMode: mode,
+      forceUnitPrice: price,
+    );
+  }
+
+  Future<void> _saveCurrentAsPreset() async {
+    final ing = _selectedIngredient;
+    final qty = _activeQtyNotifier.value;
+    final price = _activeUnitPriceNotifier.value;
+    final mode = _unitModeNotifier.value;
+
+    if (ing == null || qty <= 0 || price <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Fill in item, quantity, and unit price before saving a preset.')),
+      );
+      return;
+    }
+
+    final shortSupplier = _selectedSupplier.split(' ').first;
+    final ingName = ing['name'] as String;
+    final qtyStr = Formatters.number(qty);
+    final modeSuffix = mode == 'packs' ? 'pk' : _shortUnit(ing['measurement_unit'] as String? ?? 'pcs');
+    final defaultName = '$shortSupplier: $qtyStr $ingName · ${Formatters.currency(price)}/$modeSuffix';
+
+    final nameCtrl = TextEditingController(text: defaultName);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+
+    final savedName = await showDialog<String>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        title: const Text('Save Restock Preset'),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Preset Label',
+            hintText: 'e.g. Shantha: 20 Sausage Buns · LKR 35/pc',
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(dlgCtx),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: subColor,
+              side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
+            ),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: accentColor,
+              foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
+            ),
+            onPressed: () => Navigator.pop(dlgCtx, nameCtrl.text.trim()),
+            child: const Text('Save Preset', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+
+    if (savedName == null || savedName.isEmpty) return;
+
+    await _purchaseService.saveInflowPreset(
+      name: savedName,
+      supplierName: _selectedSupplier,
+      ingredientId: ing['id'] as int,
+      quantity: qty,
+      unitPrice: price,
+      unitMode: mode,
+      category: _selectedCategory,
+      paymentTerms: _paymentTerms,
+    );
+    FeedbackService.instance.actionSuccess();
+    final updatedPresets = await _purchaseService.getInflowPresets();
+    if (mounted) {
+      setState(() => _presets = updatedPresets);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Saved preset "$savedName"'), backgroundColor: AppColors.success),
+      );
+    }
+  }
+
+  Future<void> _showAddCustomSupplierDialog() async {
+    final ctrl = TextEditingController();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+
+    final customName = await showDialog<String>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        title: const Text('Add Supplier'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(
+            labelText: 'Supplier Name',
+            hintText: 'e.g. Shantha Bakery',
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(dlgCtx),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: subColor,
+              side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
+            ),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: accentColor,
+              foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
+            ),
+            onPressed: () => Navigator.pop(dlgCtx, ctrl.text.trim()),
+            child: const Text('Use Supplier', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+
+    if (customName != null && customName.isNotEmpty && mounted) {
+      setState(() {
+        if (!_supplierOptions.any((s) => s['name']!.toLowerCase() == customName.toLowerCase())) {
+          _supplierOptions = [
+            {'name': customName, 'subtitle': 'Custom Supplier'},
+            ..._supplierOptions,
+          ];
+        }
+        _selectedSupplier = _supplierOptions
+            .firstWhere((s) => s['name']!.toLowerCase() == customName.toLowerCase())['name']!;
+      });
+    }
+  }
+
+  Future<void> _commitStockInflow() async {
+    final staged = List<Map<String, dynamic>>.from(_stagedItemsNotifier.value);
+    final activeItem = _buildCurrentLineItem();
+    if (activeItem != null) {
+      staged.add(activeItem);
+    }
+
+    if (staged.isEmpty) {
+      FeedbackService.instance.errorAlert();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter quantity and unit price for at least one item.')),
+      );
+      return;
     }
 
     setState(() => _isSaving = true);
@@ -161,30 +517,234 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
       final date = Formatters.date(_purchaseDate);
       await _purchaseService.createPurchase(
         purchaseDate: date,
-        supplierName: _supplierController.text.trim(),
-        paymentStatus: _paymentStatus,
-        items: _items,
+        supplierName: _selectedSupplier,
+        paymentTerms: _paymentTerms,
+        items: staged,
         notes: _notesController.text.trim(),
       );
 
+      await HapticFeedback.lightImpact();
+      FeedbackService.instance.stockAdded();
+
+      if (!mounted) return;
+      final savedCount = staged.length;
+      final totalSaved = staged.fold<double>(0.0, (s, e) => s + (e['total_cost'] as num).toDouble());
+      final lastLineForPreset = staged.last;
+      _stagedItemsNotifier.value = [];
+      _notesController.clear();
+      _setQuantity(1, triggerHaptic: false);
+      setState(() => _isSaving = false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Added $savedCount stock inflow item${savedCount == 1 ? '' : 's'} (${Formatters.currency(totalSaved)})',
+          ),
+          backgroundColor: AppColors.success,
+          action: SnackBarAction(
+            label: 'Save Preset',
+            textColor: Colors.white,
+            onPressed: () async {
+              final ingName = lastLineForPreset['ingredient_name'] as String;
+              final qty = (lastLineForPreset['package_quantity'] as num).toDouble();
+              final enteredPrice = (lastLineForPreset['entered_price'] as num).toDouble();
+              final mode = (lastLineForPreset['package_unit'] == 'pack') ? 'packs' : 'pcs';
+              final shortSup = _selectedSupplier.split(' ').first;
+              await _purchaseService.saveInflowPreset(
+                name: '$shortSup: ${Formatters.number(qty)} $ingName',
+                supplierName: _selectedSupplier,
+                ingredientId: lastLineForPreset['ingredient_id'] as int,
+                quantity: qty,
+                unitPrice: enteredPrice,
+                unitMode: mode,
+                category: lastLineForPreset['category'] as String? ?? _selectedCategory,
+                paymentTerms: _paymentTerms,
+              );
+              final refreshed = await _purchaseService.getInflowPresets();
+              if (mounted) setState(() => _presets = refreshed);
+            },
+          ),
+        ),
+      );
+
+      await _loadInitialData();
       if (mounted) {
-        FeedbackService.instance.stockAdded();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Purchase and stock batches created successfully!'), backgroundColor: AppColors.success),
-        );
-        _items.clear();
-        _addItemRow();
-        _notesController.clear();
-        _isSaving = false;
-        _loadInitialData();
-        _tabController.animateTo(1); // switch to history tab
+        _tabController.animateTo(1);
       }
     } catch (e) {
       if (mounted) {
         FeedbackService.instance.errorAlert();
         setState(() => _isSaving = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error: $e'), backgroundColor: AppColors.danger),
+          SnackBar(content: Text('Error saving inflow: $e'), backgroundColor: AppColors.danger),
+        );
+      }
+    }
+  }
+
+  Future<void> _openReverseModalSheet(Map<String, dynamic> purchase) async {
+    final purchaseId = purchase['id'] as int;
+    final items = (purchase['items'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
+    final label = items.isNotEmpty
+        ? (items.first['ingredient_name'] as String? ?? 'Stock Inflow')
+        : 'Stock Inflow';
+    final total = (purchase['total_amount'] as num).toDouble();
+
+    final noteCtrl = TextEditingController();
+    String selectedReason = AppConstants.reversalReasons.first;
+
+    final confirmedResult = await showModalBottomSheet<Map<String, String>>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        final isDark = Theme.of(sheetCtx).brightness == Brightness.dark;
+        final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+        final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                18,
+                14,
+                18,
+                MediaQuery.of(ctx).viewInsets.bottom + 20,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: subColor.withValues(alpha: 0.4),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Reverse Stock Inflow',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: isDark ? AppColors.textDark : AppColors.darkText,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '$label • ${Formatters.currency(total)}',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: accentColor),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Select reversal reason',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: subColor),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: AppConstants.reversalReasons.map((reason) {
+                      final active = selectedReason == reason;
+                      return ChoiceChip(
+                        label: Text(reason),
+                        selected: active,
+                        onSelected: (_) {
+                          FeedbackService.instance.selectionClick();
+                          setSheetState(() => selectedReason = reason);
+                        },
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: noteCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Short Note (Optional)',
+                      hintText: 'e.g. Returned torn packs to supplier',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 48,
+                          child: OutlinedButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('Cancel'),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: SizedBox(
+                          height: 48,
+                          child: ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: isDark ? AppColors.highlightRed : AppColors.danger,
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () => Navigator.pop(ctx, {
+                              'reason': selectedReason,
+                              'note': noteCtrl.text.trim(),
+                            }),
+                            child: const Text(
+                              'Confirm Reverse',
+                              style: TextStyle(fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+    noteCtrl.dispose();
+
+    if (confirmedResult == null) return;
+    try {
+      await _purchaseService.reversePurchase(
+        purchaseId,
+        reason: confirmedResult['reason'] ?? 'Wrong qty',
+        note: confirmedResult['note'],
+      );
+      await HapticFeedback.lightImpact();
+      FeedbackService.instance.actionSuccess();
+      await _loadInitialData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Reversed "$label" (${confirmedResult['reason']})'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+        await LowStockAlertService.instance.notifyIfLowStock(
+          context: context,
+          requireStockHistory: true,
+          forcePopup: true,
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        FeedbackService.instance.errorAlert();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Bad state: ', '')),
+            backgroundColor: AppColors.danger,
+          ),
         );
       }
     }
@@ -193,18 +753,31 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Purchases & Inventory Inflow'),
-        bottom: TabBar(
-          controller: _tabController,
-          labelColor: isDark ? AppColors.highlightYellow : AppColors.primary,
-          unselectedLabelColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-          indicatorColor: isDark ? AppColors.highlightYellow : AppColors.primary,
-          tabs: const [
-            Tab(text: 'New Purchase'),
-            Tab(text: 'Purchase History'),
-          ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(38),
+          child: SizedBox(
+            height: 38,
+            child: TabBar(
+              controller: _tabController,
+              labelColor: accentColor,
+              unselectedLabelColor: subColor,
+              indicatorColor: accentColor,
+              indicatorWeight: 2.5,
+              labelPadding: const EdgeInsets.symmetric(horizontal: 12),
+              labelStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+              unselectedLabelStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+              tabs: const [
+                Tab(height: 36, text: 'New Purchase'),
+                Tab(height: 36, text: 'Purchase History'),
+              ],
+            ),
+          ),
         ),
       ),
       body: _isLoading
@@ -219,633 +792,980 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     );
   }
 
-  String _entryModeLabel(String unit) {
-    final lower = unit.toLowerCase();
-    if (lower == 'pack' || lower == 'packs') return 'Packs';
-    if (lower == 'pieces' || lower == 'pcs') return 'Pieces';
-    if (lower == 'grams' || lower == 'g') return 'Grams';
-    if (lower == 'kg') return 'Kg';
-    if (lower == 'ml') return 'ml';
-    if (lower == 'litres') return 'Litres';
-    if (lower == 'bottle') return 'Bottle';
-    if (lower == 'bundle') return 'Bundle';
-    return unit;
-  }
-
   Widget _buildNewPurchaseTab() {
-    final total = _calculateTotal();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accentColor = isDark ? AppColors.highlightYellow : AppColors.primary;
     final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+    final cardBg = isDark ? AppColors.cardDark : AppColors.cardLight;
+    final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
+    final selectedIng = _selectedIngredient;
+    final selectedIngName = selectedIng?['name'] as String? ?? 'Select Ingredient';
+    final selectedBaseUnit = selectedIng?['measurement_unit'] as String? ?? 'pieces';
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  controller: _supplierController,
-                  decoration: const InputDecoration(
-                    labelText: 'Supplier Name (Optional)',
-                    hintText: 'e.g. Keells Super',
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: InkWell(
-                  onTap: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: _purchaseDate,
-                      firstDate: DateTime(2025),
-                      lastDate: DateTime.now().add(const Duration(days: 1)),
-                    );
-                    if (picked != null) setState(() => _purchaseDate = picked);
-                  },
-                  child: InputDecorator(
-                    decoration: const InputDecoration(labelText: 'Purchase Date'),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            Formatters.displayDate(Formatters.date(_purchaseDate)),
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+    final categories = List<String>.from(AppConstants.ingredientCategories);
+    if (!categories.contains(_selectedCategory)) {
+      categories.insert(0, _selectedCategory);
+    }
+
+    return Column(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Add Stock Inflow',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: isDark ? AppColors.textDark : AppColors.darkText,
+                            ),
                           ),
-                        ),
-                        Icon(Icons.calendar_today_outlined, size: 15, color: subColor),
-                      ],
+                          const SizedBox(height: 2),
+                          Text(
+                            'Record inventory intake from suppliers',
+                            style: TextStyle(fontSize: 12.5, color: subColor),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('Purchased Items', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-              TextButton.icon(
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('Add Item'),
-                onPressed: () {
-                  FeedbackService.instance.selectionClick();
-                  _addItemRow();
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          ..._items.asMap().entries.map((entry) {
-            final idx = entry.key;
-            final it = entry.value;
-            final ingId = it['ingredient_id'] as int;
-            final ing = _allIngredients.firstWhere(
-              (i) => i['id'] == ingId,
-              orElse: () => {'name': 'Item', 'measurement_unit': 'units'},
-            );
-            final ingName = ing['name'] as String;
-            final baseUnit = ing['measurement_unit'] as String;
-            final availableUnits = _getAvailableUnits(ingId, baseUnit);
-            final currentPkgUnit = it['package_unit'] as String? ?? baseUnit;
-            final bool isVariablePackRow = _supportsVariablePack(ingName) && currentPkgUnit.toLowerCase() == 'pack';
-            final double defaultMultiplier = _getConversionMultiplier(ingId, currentPkgUnit);
-            final double customMult = (it['conversion_multiplier'] as num?)?.toDouble() ?? defaultMultiplier;
-            final double multiplier = (isVariablePackRow && customMult > 0) ? customMult : defaultMultiplier;
-            final double stockYield = (it['package_quantity'] as num).toDouble() * multiplier;
-
-            return Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF1A110C) : AppColors.cardLight,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: isDark ? const Color(0xFF3B281D) : AppColors.borderLight,
-                ),
-              ),
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: DropdownButtonFormField<int>(
-                          value: it['ingredient_id'] as int,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Ingredient',
-                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: _purchaseDate,
+                          firstDate: DateTime(2025),
+                          lastDate: DateTime.now().add(const Duration(days: 1)),
+                        );
+                        if (picked != null && mounted) {
+                          setState(() => _purchaseDate = picked);
+                        }
+                      },
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 40),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: cardBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: borderColor),
                           ),
-                          items: _allIngredients.map((item) {
-                            return DropdownMenuItem<int>(
-                              value: item['id'] as int,
-                              child: Text(
-                                '${item['name']} (${item['measurement_unit']})',
-                                overflow: TextOverflow.ellipsis,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.calendar_today_outlined, size: 14, color: accentColor),
+                              const SizedBox(width: 6),
+                              Text(
+                                Formatters.displayDate(Formatters.date(_purchaseDate)),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark ? AppColors.textDark : AppColors.darkText,
+                                ),
                               ),
-                            );
-                          }).toList(),
-                          onChanged: (v) {
-                            if (v != null) {
-                              final selected = _allIngredients.firstWhere((i) => i['id'] == v);
-                              final selName = selected['name'] as String;
-                              final selBaseUnit = selected['measurement_unit'] as String;
-                              final selUnits = _getAvailableUnits(v, selBaseUnit);
-                              final defaultPack = _supportsVariablePack(selName) && selUnits.contains('pack');
-                              setState(() {
-                                it['ingredient_id'] = v;
-                                it['package_unit'] = defaultPack ? 'pack' : selBaseUnit;
-                                it['conversion_multiplier'] = defaultPack ? _getConversionMultiplier(v, 'pack') : null;
-                                it['usable_duration_days'] = selected['default_usable_days'] ?? 3;
-                              });
-                            }
-                          },
+                            ],
+                          ),
                         ),
                       ),
-                      if (availableUnits.length > 1) ...[
-                        const SizedBox(width: 8),
-                        Expanded(
-                          flex: 2,
-                          child: DropdownButtonFormField<String>(
-                            value: availableUnits.contains(currentPkgUnit) ? currentPkgUnit : baseUnit,
-                            isExpanded: true,
-                            decoration: InputDecoration(
-                              labelText: 'Entry Mode',
-                              labelStyle: TextStyle(color: accentColor, fontWeight: FontWeight.w600),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide(color: accentColor, width: 1.3),
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                borderSide: BorderSide(color: accentColor, width: 1.7),
-                              ),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                // One-Tap Repeat Restock Presets
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Quick Repeat Presets',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: subColor),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: _saveCurrentAsPreset,
+                      icon: Icon(Icons.bookmark_add_outlined, size: 15, color: accentColor),
+                      label: Text(
+                        'Save Current',
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: accentColor),
+                      ),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        minimumSize: const Size(0, 34),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ],
+                ),
+                if (_presets.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    height: 44,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _presets.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (_, idx) {
+                        final pr = _presets[idx];
+                        return InputChip(
+                          label: Text(
+                            pr['name'] as String,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? AppColors.textDark : AppColors.darkText,
                             ),
-                            items: availableUnits.map((u) {
-                              return DropdownMenuItem<String>(
-                                value: u,
-                                child: Text(_entryModeLabel(u), overflow: TextOverflow.ellipsis),
-                              );
-                            }).toList(),
-                            onChanged: (v) {
-                              if (v != null) {
-                                setState(() {
-                                  it['package_unit'] = v;
-                                  it['conversion_multiplier'] = (v.toLowerCase() == 'pack' && _supportsVariablePack(ingName))
-                                      ? _getConversionMultiplier(ingId, 'pack')
-                                      : null;
-                                  final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
-                                  final qty = (it['package_quantity'] as num).toDouble();
-                                  if (up > 0) {
-                                    it['total_cost'] = qty * up;
-                                  }
-                                });
+                          ),
+                          avatar: Icon(Icons.flash_on_rounded, size: 15, color: accentColor),
+                          backgroundColor: cardBg,
+                          side: BorderSide(color: borderColor),
+                          onPressed: () => _applyPreset(pr),
+                          onDeleted: () async {
+                            await _purchaseService.deleteInflowPreset(pr['id'] as int);
+                            final refreshed = await _purchaseService.getInflowPresets();
+                            if (mounted) setState(() => _presets = refreshed);
+                          },
+                          deleteIconColor: subColor,
+                        );
+                      },
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+
+                // Supplier dropdown card
+                _buildFieldLabel('Supplier', subColor),
+                const SizedBox(height: 6),
+                Container(
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: borderColor),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(Icons.storefront_outlined, color: accentColor, size: 20),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: _selectedSupplier,
+                            isExpanded: true,
+                            itemHeight: 54,
+                            dropdownColor: cardBg,
+                            items: [
+                              ..._supplierOptions.map((s) {
+                                return DropdownMenuItem<String>(
+                                  value: s['name']!,
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        s['name']!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 14,
+                                          color: isDark ? AppColors.textDark : AppColors.darkText,
+                                        ),
+                                      ),
+                                      Text(
+                                        s['subtitle']!,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 11, color: subColor),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }),
+                              DropdownMenuItem<String>(
+                                value: '__add_custom__',
+                                child: Text(
+                                  '+ Add Custom Supplier...',
+                                  style: TextStyle(color: accentColor, fontWeight: FontWeight.w700, fontSize: 13.5),
+                                ),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              if (val == '__add_custom__') {
+                                _showAddCustomSupplierDialog();
+                              } else if (val != null) {
+                                FeedbackService.instance.selectionClick();
+                                setState(() => _selectedSupplier = val);
                               }
                             },
                           ),
                         ),
-                      ],
-                      if (_items.length > 1)
-                        IconButton(
-                          icon: const Icon(Icons.remove_circle_outline, color: AppColors.danger),
-                          onPressed: () => setState(() => _items.removeAt(idx)),
-                        ),
+                      ),
                     ],
                   ),
-                  if (multiplier != 1.0 || isVariablePackRow) ...[
-                    const SizedBox(height: 9),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF241810) : AppColors.surfaceWarm,
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(
-                          color: isDark ? const Color(0xFF3E2A1E) : AppColors.borderLight,
-                        ),
-                      ),
-                      child: Text(
-                        () {
-                          final totalCost = (it['total_cost'] as num).toDouble();
-                          final perPiece = stockYield > 0 ? totalCost / stockYield : 0.0;
-                          final shortBase = _shortStockUnit(baseUnit);
-                          final baseMsg =
-                              'Yields ${Formatters.number(stockYield)} $shortBase in stock (${Formatters.number(multiplier)} $shortBase / $currentPkgUnit)';
-                          return (isVariablePackRow && perPiece > 0)
-                              ? '$baseMsg  •  ${Formatters.currency(perPiece)} / pc'
-                              : baseMsg;
-                        }(),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: accentColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 11),
-                  Builder(builder: (context) {
-                    final isPerQtyItem = !isVariablePackRow && _isPerQuantityPreferred(ingName);
-                    final double currentQty = (it['package_quantity'] as num).toDouble();
-                    final double currentTotalCost = (it['total_cost'] as num).toDouble();
-                    final double currentUnitPrice = (it['unit_price'] as num?)?.toDouble() ??
-                        (currentQty > 0 && currentTotalCost > 0 ? (currentTotalCost / currentQty) : 0.0);
+                ),
+                const SizedBox(height: 12),
 
+                // Select Item dropdown card
+                _buildFieldLabel('Select Item', subColor),
+                const SizedBox(height: 6),
+                Container(
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: borderColor),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          _iconForIngredient(selectedIngName, _selectedCategory),
+                          color: accentColor,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<int>(
+                            value: _selectedIngredientId,
+                            isExpanded: true,
+                            itemHeight: 54,
+                            dropdownColor: cardBg,
+                            items: _allIngredients.map((ing) {
+                              final cat = (ing['category'] as String? ?? 'Bakery / Savory Buns');
+                              return DropdownMenuItem<int>(
+                                value: ing['id'] as int,
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      ing['name'] as String,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 14,
+                                        color: isDark ? AppColors.textDark : AppColors.darkText,
+                                      ),
+                                    ),
+                                    Text(
+                                      cat,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 11, color: subColor),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                            onChanged: (val) {
+                              if (val != null) {
+                                FeedbackService.instance.selectionClick();
+                                _selectIngredient(val);
+                              }
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Packet-to-Piece Conversion Toggle + pcs/pack input
+                ValueListenableBuilder<String>(
+                  valueListenable: _unitModeNotifier,
+                  builder: (_, unitMode, __) {
+                    final isPackMode = unitMode == 'packs';
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (isVariablePackRow) ...[
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextFormField(
-                                  key: ValueKey('packs_${idx}_${it['ingredient_id']}'),
-                                  initialValue: currentQty % 1 == 0 ? currentQty.toInt().toString() : currentQty.toString(),
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: const InputDecoration(
-                                    labelText: 'Packs Count',
-                                    suffixText: 'packs',
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                  onChanged: (v) {
-                                    final qty = Formatters.parseDouble(v);
-                                    setState(() {
-                                      it['package_quantity'] = qty;
-                                      final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
-                                      if (up > 0) {
-                                        it['total_cost'] = qty * up;
-                                      }
-                                    });
-                                  },
-                                ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Entry Unit Mode',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: subColor),
                               ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: TextFormField(
-                                  key: ValueKey('pcs_pack_${idx}_${it['ingredient_id']}'),
-                                  initialValue: multiplier % 1 == 0 ? multiplier.toInt().toString() : multiplier.toString(),
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: const InputDecoration(
-                                    labelText: 'Pieces per Pack',
-                                    suffixText: 'pcs',
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                  onChanged: (v) {
-                                    final pcs = Formatters.parseDouble(v);
-                                    setState(() {
-                                      it['conversion_multiplier'] = pcs;
-                                    });
-                                  },
-                                ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                color: cardBg,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: borderColor),
                               ),
-                            ],
-                          ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _buildUnitModeChip('pcs', _shortUnit(selectedBaseUnit), !isPackMode, isDark),
+                                  const SizedBox(width: 4),
+                                  _buildUnitModeChip('packs', 'packs', isPackMode, isDark),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (isPackMode) ...[
                           const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                flex: 4,
-                                child: TextFormField(
-                                  key: ValueKey('pack_price_${idx}_${it['ingredient_id']}'),
-                                  initialValue: currentUnitPrice > 0
-                                      ? (currentUnitPrice % 1 == 0 ? currentUnitPrice.toInt().toString() : currentUnitPrice.toStringAsFixed(2))
-                                      : '',
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: const InputDecoration(
-                                    labelText: 'Price per Pack',
-                                    prefixText: 'LKR ',
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                  onChanged: (v) {
-                                    final up = Formatters.parseDouble(v);
-                                    setState(() {
-                                      it['unit_price'] = up;
-                                      it['total_cost'] = (it['package_quantity'] as num).toDouble() * up;
-                                    });
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                flex: 3,
-                                child: TextFormField(
-                                  key: ValueKey('dur_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
-                                  initialValue: it['usable_duration_days']?.toString() ?? '3',
-                                  keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Shelf Life',
-                                    suffixText: 'days',
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                  onChanged: (v) => it['usable_duration_days'] = Formatters.parseInt(v),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ] else ...[
-                          Row(
-                            children: [
-                              Expanded(
-                                flex: 3,
-                                child: TextFormField(
-                                  key: ValueKey('qty_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
-                                  initialValue: currentQty % 1 == 0 ? currentQty.toInt().toString() : currentQty.toString(),
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: InputDecoration(
-                                    labelText: 'Quantity',
-                                    suffixText: _shortStockUnit(currentPkgUnit),
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                  onChanged: (v) {
-                                    final qty = Formatters.parseDouble(v);
-                                    setState(() {
-                                      it['package_quantity'] = qty;
-                                      final up = (it['unit_price'] as num?)?.toDouble() ?? 0.0;
-                                      if (up > 0) {
-                                        it['total_cost'] = qty * up;
-                                      }
-                                    });
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                flex: 4,
-                                child: TextFormField(
-                                  key: ValueKey('price_${idx}_${it['ingredient_id']}_$currentPkgUnit'),
-                                  initialValue: currentUnitPrice > 0
-                                      ? (currentUnitPrice % 1 == 0 ? currentUnitPrice.toInt().toString() : currentUnitPrice.toStringAsFixed(2))
-                                      : '',
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: InputDecoration(
-                                    labelText: isPerQtyItem
-                                        ? _getPerQuantityPriceLabel(ingName)
-                                        : 'Price per ${_singularStockUnit(currentPkgUnit)}',
-                                    prefixText: 'LKR ',
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                  onChanged: (v) {
-                                    final up = Formatters.parseDouble(v);
-                                    setState(() {
-                                      it['unit_price'] = up;
-                                      it['total_cost'] = (it['package_quantity'] as num).toDouble() * up;
-                                    });
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                flex: 2,
-                                child: TextFormField(
-                                  key: ValueKey('dur_${idx}_$currentPkgUnit'),
-                                  initialValue: it['usable_duration_days']?.toString() ?? '3',
-                                  keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Shelf',
-                                    suffixText: 'd',
-                                    contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                                  ),
-                                  onChanged: (v) => it['usable_duration_days'] = Formatters.parseInt(v),
-                                ),
-                              ),
-                            ],
+                          ValueListenableBuilder<double>(
+                            valueListenable: _activeQtyNotifier,
+                            builder: (_, qty, __) {
+                              return ValueListenableBuilder<double>(
+                                valueListenable: _unitsPerPackNotifier,
+                                builder: (_, upp, __) {
+                                  return ValueListenableBuilder<double>(
+                                    valueListenable: _activeUnitPriceNotifier,
+                                    builder: (_, packPrice, __) {
+                                      final usable = qty * upp;
+                                      final perPc = upp > 0 && packPrice > 0 ? (packPrice / upp) : 0.0;
+                                      return Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 125,
+                                            child: TextField(
+                                              controller: _unitsPerPackController,
+                                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                              decoration: InputDecoration(
+                                                labelText: '${_shortUnit(selectedBaseUnit)} / pack',
+                                                isDense: true,
+                                                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                              ),
+                                              onChanged: (v) {
+                                                _unitsPerPackNotifier.value = Formatters.parseDouble(v);
+                                              },
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                              decoration: BoxDecoration(
+                                                color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                                                borderRadius: BorderRadius.circular(10),
+                                                border: Border.all(color: borderColor),
+                                              ),
+                                              child: Text(
+                                                '${Formatters.number(usable)} ${_shortUnit(selectedBaseUnit)}'
+                                                '${perPc > 0 ? ' • ${Formatters.currency(perPc)}/${_singularUnit(selectedBaseUnit)}' : ''}',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: accentColor,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  );
+                                },
+                              );
+                            },
                           ),
                         ],
-                        const SizedBox(height: 10),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(9),
-                          onTap: () async {
-                            final ctrl = TextEditingController(
-                              text: currentTotalCost > 0 ? currentTotalCost.toStringAsFixed(2) : '',
-                            );
-                            final customTotal = await showDialog<double>(
-                              context: context,
-                              builder: (dlgCtx) => AlertDialog(
-                                title: Text('Edit Total Cost ($ingName)'),
-                                content: TextField(
-                                  controller: ctrl,
-                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                  decoration: const InputDecoration(
-                                    labelText: 'Total Cost (LKR)',
-                                    prefixText: 'LKR ',
+                        const SizedBox(height: 12),
+
+                        // Quantity stepper + Unit Price with Price-Drift Alert
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 5,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _buildFieldLabel(
+                                    isPackMode ? 'Quantity (packs)' : 'Quantity (${_shortUnit(selectedBaseUnit)})',
+                                    subColor,
                                   ),
-                                ),
-                                actions: [
-                                  OutlinedButton(
-                                    onPressed: () => Navigator.pop(dlgCtx),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: subColor,
-                                      side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
-                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  const SizedBox(height: 6),
+                                  Container(
+                                    height: 52,
+                                    decoration: BoxDecoration(
+                                      color: cardBg,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: borderColor),
                                     ),
-                                    child: const Text('Cancel'),
-                                  ),
-                                  ElevatedButton(
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: accentColor,
-                                      foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
-                                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                                    child: Row(
+                                      children: [
+                                        SizedBox(
+                                          width: 48,
+                                          height: 52,
+                                          child: IconButton(
+                                            icon: Icon(Icons.remove, size: 18, color: accentColor),
+                                            tooltip: 'Decrease quantity',
+                                            onPressed: () {
+                                              final cur = _activeQtyNotifier.value;
+                                              if (cur > 1) {
+                                                _setQuantity(cur - 1);
+                                              } else if (cur > 0) {
+                                                _setQuantity(0);
+                                              }
+                                            },
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: TextField(
+                                            controller: _qtyController,
+                                            textAlign: TextAlign.center,
+                                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                            style: TextStyle(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w700,
+                                              color: isDark ? AppColors.textDark : AppColors.darkText,
+                                            ),
+                                            decoration: const InputDecoration(
+                                              border: InputBorder.none,
+                                              enabledBorder: InputBorder.none,
+                                              focusedBorder: InputBorder.none,
+                                              contentPadding: EdgeInsets.zero,
+                                              isDense: true,
+                                            ),
+                                            onChanged: (v) {
+                                              _activeQtyNotifier.value = Formatters.parseDouble(v);
+                                            },
+                                          ),
+                                        ),
+                                        SizedBox(
+                                          width: 48,
+                                          height: 52,
+                                          child: IconButton(
+                                            icon: Icon(Icons.add, size: 18, color: accentColor),
+                                            tooltip: 'Increase quantity',
+                                            onPressed: () {
+                                              _setQuantity(_activeQtyNotifier.value + 1);
+                                            },
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    onPressed: () => Navigator.pop(dlgCtx, Formatters.parseDouble(ctrl.text)),
-                                    child: const Text('Apply', style: TextStyle(fontWeight: FontWeight.bold)),
                                   ),
                                 ],
                               ),
-                            );
-                            if (customTotal != null && customTotal >= 0) {
-                              setState(() {
-                                it['total_cost'] = customTotal;
-                                if (currentQty > 0) {
-                                  it['unit_price'] = customTotal / currentQty;
-                                }
-                              });
-                            }
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: isDark ? const Color(0xFF22160F) : AppColors.surfaceWarm,
-                              borderRadius: BorderRadius.circular(9),
-                              border: Border.all(
-                                color: isDark ? const Color(0xFF3B281D) : AppColors.borderLight,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 5,
+                              child: ValueListenableBuilder<double>(
+                                valueListenable: _activeUnitPriceNotifier,
+                                builder: (_, enteredPrice, __) {
+                                  return ValueListenableBuilder<double>(
+                                    valueListenable: _unitsPerPackNotifier,
+                                    builder: (_, upp, __) {
+                                      final currentPerPc = _effectivePerPieceCost(enteredPrice, unitMode, upp);
+                                      final prev = _lastConfirmedPerUnitCost;
+                                      final double driftPerPc =
+                                          (prev != null && prev > 0 && currentPerPc > prev + 0.001)
+                                              ? (currentPerPc - prev)
+                                              : 0.0;
+                                      final hasDrift = driftPerPc > 0.0;
+                                      final driftColor = isDark ? AppColors.highlightOrange : AppColors.warning;
+
+                                      return Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          _buildFieldLabel(
+                                            isPackMode ? 'Price per Pack' : 'Unit Price',
+                                            hasDrift ? driftColor : subColor,
+                                          ),
+                                          const SizedBox(height: 6),
+                                          SizedBox(
+                                            height: 52,
+                                            child: TextField(
+                                              controller: _unitPriceController,
+                                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w700,
+                                                color: isDark ? AppColors.textDark : AppColors.darkText,
+                                              ),
+                                              decoration: InputDecoration(
+                                                prefixText: 'LKR ',
+                                                prefixStyle: TextStyle(
+                                                  color: hasDrift ? driftColor : accentColor,
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 13.5,
+                                                ),
+                                                hintText: '0.00',
+                                                contentPadding:
+                                                    const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                                                enabledBorder: hasDrift
+                                                    ? OutlineInputBorder(
+                                                        borderRadius: BorderRadius.circular(12),
+                                                        borderSide: BorderSide(color: driftColor, width: 1.6),
+                                                      )
+                                                    : null,
+                                                focusedBorder: hasDrift
+                                                    ? OutlineInputBorder(
+                                                        borderRadius: BorderRadius.circular(12),
+                                                        borderSide: BorderSide(color: driftColor, width: 2.0),
+                                                      )
+                                                    : null,
+                                              ),
+                                              onChanged: (v) {
+                                                _activeUnitPriceNotifier.value = Formatters.parseDouble(v);
+                                              },
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            hasDrift
+                                                ? '+${Formatters.currency(driftPerPc)} vs last batch'
+                                                : (isPackMode
+                                                    ? 'Per pack'
+                                                    : 'Per ${_singularUnit(selectedBaseUnit) == 'pc' ? 'piece' : _singularUnit(selectedBaseUnit)}'),
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: hasDrift ? FontWeight.w700 : FontWeight.w400,
+                                              color: hasDrift ? driftColor : subColor,
+                                            ),
+                                          ),
+                                        ],
+                                      );
+                                    },
+                                  );
+                                },
                               ),
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Row(
-                                  children: [
-                                    Icon(Icons.calculate_outlined, size: 14, color: accentColor),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      currentUnitPrice > 0
-                                          ? 'Auto Total (${Formatters.number(currentQty)} × ${Formatters.currency(currentUnitPrice)}):'
-                                          : 'Total Cost:',
-                                      style: TextStyle(fontSize: 11.5, color: subColor),
-                                    ),
-                                  ],
-                                ),
-                                Row(
-                                  children: [
-                                    Text(
-                                      Formatters.currency(currentTotalCost),
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.bold,
-                                        color: accentColor,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Icon(Icons.edit_outlined, size: 12, color: subColor),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
+                          ],
                         ),
                       ],
                     );
-                  }),
-                ],
-              ),
-            );
-          }),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
+                  },
+                ),
+                const SizedBox(height: 12),
+
+                // Highlighted Total Amount live preview bar
+                ValueListenableBuilder<double>(
+                  valueListenable: _activeQtyNotifier,
+                  builder: (_, qty, __) {
+                    return ValueListenableBuilder<double>(
+                      valueListenable: _activeUnitPriceNotifier,
+                      builder: (_, unitPrice, __) {
+                        final lineTotal = (qty > 0 && unitPrice > 0) ? qty * unitPrice : 0.0;
+                        return Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? AppColors.highlightYellow.withValues(alpha: 0.12)
+                                : AppColors.accentGold.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: accentColor.withValues(alpha: 0.55),
+                              width: 1.2,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Total Amount:',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: isDark ? AppColors.textDark : AppColors.darkText,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                Formatters.currency(lineTotal),
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                  color: accentColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+
+                // Category dropdown
+                _buildFieldLabel('Category', subColor),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String>(
+                  value: _selectedCategory,
+                  isExpanded: true,
+                  dropdownColor: cardBg,
+                  decoration: const InputDecoration(
+                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  ),
+                  items: categories.map((cat) {
+                    return DropdownMenuItem<String>(
+                      value: cat,
+                      child: Text(cat, overflow: TextOverflow.ellipsis),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() => _selectedCategory = v);
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+
+                // Payment Terms 3-way segmented toggle
+                _buildFieldLabel('Payment Terms', subColor),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: Row(
+                    children: [
+                      _buildTermsSegment(AppConstants.paymentTermCod, 'Cash on Delivery', isDark),
+                      _buildTermsSegment(AppConstants.paymentTermCredit14, 'Credit (14 Days)', isDark),
+                      _buildTermsSegment(AppConstants.paymentTermPaidAdvance, 'Paid (Advance)', isDark),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Notes (Optional)
+                _buildFieldLabel('Notes (Optional)', subColor),
+                const SizedBox(height: 6),
+                TextField(
                   controller: _notesController,
                   decoration: const InputDecoration(
-                    labelText: 'Notes (Optional)',
-                    hintText: 'e.g. Goldi / Keells',
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                    hintText: 'Add delivery notes, driver info, or remarks...',
+                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF1A110C) : AppColors.cardLight,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: isDark ? const Color(0xFF3B281D) : AppColors.borderLight,
+                const SizedBox(height: 14),
+
+                // Inflow Summary (N Items) staged list
+                ValueListenableBuilder<List<Map<String, dynamic>>>(
+                  valueListenable: _stagedItemsNotifier,
+                  builder: (_, staged, __) {
+                    if (staged.isEmpty) return const SizedBox.shrink();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Inflow Summary (${staged.length} ${staged.length == 1 ? 'Item' : 'Items'})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: isDark ? AppColors.textDark : AppColors.darkText,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Staged for commit',
+                              style: TextStyle(fontSize: 11.5, color: subColor),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        ...staged.asMap().entries.map((entry) {
+                          final idx = entry.key;
+                          final item = entry.value;
+                          final usableQty = (item['usable_stock_qty'] as num).toDouble();
+                          final stockUnit = item['stock_unit'] as String? ?? 'pieces';
+                          final perPiece = (item['unit_price'] as num).toDouble();
+                          final total = (item['total_cost'] as num).toDouble();
+
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                            decoration: BoxDecoration(
+                              color: cardBg,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: borderColor),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              item['ingredient_name'] as String,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w700,
+                                                color: isDark ? AppColors.textDark : AppColors.darkText,
+                                              ),
+                                            ),
+                                          ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: isDark
+                                                  ? AppColors.darkWarningBackground
+                                                  : const Color(0xFFFEF3C7),
+                                              borderRadius: BorderRadius.circular(12),
+                                            ),
+                                            child: Text(
+                                              'Pending Add',
+                                              style: TextStyle(
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: isDark ? AppColors.highlightOrange : AppColors.warning,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            '${Formatters.number(usableQty)} ${_shortUnit(stockUnit)} • ${Formatters.currency(perPiece)} / ${_singularUnit(stockUnit)}',
+                                            style: TextStyle(fontSize: 12.5, color: subColor),
+                                          ),
+                                          Text(
+                                            Formatters.currency(total),
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w800,
+                                              color: accentColor,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: Icon(Icons.delete_outline, color: AppColors.highlightRed, size: 20),
+                                  tooltip: 'Remove item',
+                                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                                  onPressed: () => _removeStagedItem(idx),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                        const SizedBox(height: 6),
+                      ],
+                    );
+                  },
+                ),
+
+                // Outlined full-width button: + Add Another Item to Inflow
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: _stageCurrentItem,
+                    icon: Icon(Icons.add, color: accentColor, size: 18),
+                    label: Text(
+                      '+ Add Another Item to Inflow',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: accentColor,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: accentColor.withValues(alpha: 0.7), width: 1.2),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
                   ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildPaymentPill('paid', 'Paid', isDark),
-                    const SizedBox(width: 3),
-                    _buildPaymentPill('pending', 'Pending', isDark),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('Total Stock Value:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-              Text(
-                Formatters.currency(total),
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: accentColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: accentColor,
-                foregroundColor: isDark ? AppColors.primaryDark : Colors.white,
-              ),
-              onPressed: _isSaving ? null : _savePurchase,
-              child: _isSaving
-                  ? CircularProgressIndicator(color: isDark ? AppColors.primaryDark : Colors.white)
-                  : const Text('Save & Add to Stock Batches', style: TextStyle(fontWeight: FontWeight.bold)),
+              ],
             ),
           ),
-          const SizedBox(height: 30),
-        ],
-      ),
+        ),
+
+        // Pinned bottom-thumb amber-gold primary CTA
+        SafeArea(
+          top: false,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            decoration: BoxDecoration(
+              color: isDark ? AppColors.backgroundDark : AppColors.backgroundLight,
+              border: Border(top: BorderSide(color: borderColor)),
+            ),
+            child: ValueListenableBuilder<List<Map<String, dynamic>>>(
+              valueListenable: _stagedItemsNotifier,
+              builder: (_, staged, __) {
+                return ValueListenableBuilder<double>(
+                  valueListenable: _activeQtyNotifier,
+                  builder: (_, qty, __) {
+                    return ValueListenableBuilder<double>(
+                      valueListenable: _activeUnitPriceNotifier,
+                      builder: (_, unitPrice, __) {
+                        final grandTotal = _computeGrandTotal(staged, qty, unitPrice);
+                        return SizedBox(
+                          width: double.infinity,
+                          height: 52,
+                          child: ElevatedButton(
+                            onPressed: _isSaving ? null : _commitStockInflow,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: isDark ? AppColors.highlightYellow : AppColors.accentGold,
+                              foregroundColor: AppColors.primaryDark,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              elevation: 2,
+                            ),
+                            child: _isSaving
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      color: AppColors.primaryDark,
+                                    ),
+                                  )
+                                : Text(
+                                    'Add Stock Inflow · ${Formatters.currency(grandTotal)} →',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 
-  Widget _buildPaymentPill(String value, String label, bool isDark) {
-    final selected = _paymentStatus == value;
-    final selectedBg = value == 'paid'
-        ? (isDark ? const Color(0xFF16361D) : const Color(0xFFDCFCE7))
-        : (isDark ? const Color(0xFF3E2610) : const Color(0xFFFEF3C7));
-    final selectedFg = value == 'paid'
-        ? (isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D))
-        : (isDark ? AppColors.highlightOrange : AppColors.warning);
+  Widget _buildUnitModeChip(String mode, String label, bool selected, bool isDark) {
+    final selectedBg = isDark ? AppColors.surfaceWarmDark : AppColors.primary;
+    final selectedFg = isDark ? AppColors.highlightYellow : Colors.white;
+    final unselectedFg = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
 
     return InkWell(
-      borderRadius: BorderRadius.circular(7),
-      onTap: () {
-        if (_paymentStatus != value) {
-          FeedbackService.instance.selectionClick();
-          setState(() => _paymentStatus = value);
-        }
-      },
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => _setUnitMode(mode),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: selected ? selectedBg : Colors.transparent,
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: BorderRadius.circular(8),
         ),
         child: Text(
           label,
           style: TextStyle(
             fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: selected
-                ? selectedFg
-                : (isDark ? AppColors.secondaryTextDark : AppColors.secondaryText),
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? selectedFg : unselectedFg,
           ),
         ),
       ),
     );
   }
 
-  String _shortStockUnit(String unit) {
-    final lower = unit.toLowerCase();
-    if (lower == 'pieces' || lower == 'pcs') return 'pcs';
-    if (lower == 'grams' || lower == 'g') return 'g';
-    if (lower == 'litres') return 'L';
-    return unit;
+  Widget _buildFieldLabel(String text, Color color) {
+    return Text(
+      text,
+      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color),
+    );
   }
 
-  String _singularStockUnit(String unit) {
-    final lower = unit.toLowerCase();
-    if (lower == 'pieces' || lower == 'pcs') return 'pc';
-    if (lower == 'grams' || lower == 'g') return 'g';
-    if (lower == 'litres') return 'L';
-    if (lower == 'leaves') return 'leaf';
-    if (lower == 'slices') return 'slice';
-    if (lower == 'packs' || lower == 'pack') return 'pack';
-    return unit;
+  Widget _buildTermsSegment(String value, String label, bool isDark) {
+    final selected = _paymentTerms == value;
+    final selectedBg = isDark ? AppColors.surfaceWarmDark : AppColors.primary;
+    final selectedFg = isDark ? AppColors.highlightYellow : Colors.white;
+    final unselectedFg = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(9),
+        onTap: () {
+          if (_paymentTerms != value) {
+            FeedbackService.instance.selectionClick();
+            setState(() => _paymentTerms = value);
+          }
+        },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 42),
+          child: Container(
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            decoration: BoxDecoration(
+              color: selected ? selectedBg : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+              border: selected && isDark
+                  ? Border.all(color: AppColors.highlightYellow.withValues(alpha: 0.45))
+                  : null,
+            ),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.2,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? selectedFg : unselectedFg,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildPurchaseHistoryTab() {
@@ -854,9 +1774,11 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     }
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final subColor = isDark ? const Color(0xFFB39E8C) : AppColors.secondaryText;
-    final qtyColor = isDark ? const Color(0xFFDCD0C4) : AppColors.darkText;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+    final qtyColor = isDark ? AppColors.textDark.withValues(alpha: 0.88) : AppColors.darkText;
     final amountColor = isDark ? AppColors.highlightYellow : AppColors.primary;
+    final cardBg = isDark ? AppColors.cardDark : AppColors.cardLight;
+    final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
 
     return ListView.separated(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -864,58 +1786,53 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (ctx, idx) {
         final p = _purchaseHistory[idx];
-        final id = p['id'] as int;
-        final ref = p['reference_no'] as String;
-        final date = p['purchase_date'] as String;
         final rawSupplier = (p['supplier_name'] as String? ?? '').trim();
         final supplier = rawSupplier.isNotEmpty ? rawSupplier : 'Direct Market';
         final total = (p['total_amount'] as num).toDouble();
-        final status = p['status'] as String;
-        final paymentStatus = (p['payment_status'] as String? ?? 'paid').toUpperCase();
-        final notes = (p['notes'] as String? ?? '').trim();
-        final isCancelled = status == 'cancelled';
-        final isExpanded = _expandedPurchaseIds.contains(id);
+        final status = (p['status'] as String? ?? 'confirmed').toLowerCase();
+        final isReversed = status == 'reversed' || status == 'cancelled';
+        final reversedAt = p['reversed_at'] as String?;
+        final reversalReason = (p['reversal_reason'] as String? ?? '').trim();
         final items = (p['items'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? const [];
 
         final String titleText;
         final String qtyLineText;
         if (items.length == 1) {
           final item = items.first;
-          titleText = item['ingredient_name'] as String? ?? ref;
+          titleText = item['ingredient_name'] as String? ?? 'Stock Inflow';
           final stockQty = (item['stock_quantity'] as num).toDouble();
           final stockUnit = item['stock_unit'] as String? ?? 'pieces';
           final unitCost = (item['unit_cost'] as num).toDouble();
           qtyLineText =
-              '${Formatters.number(stockQty)} ${_shortStockUnit(stockUnit)}  •  ${Formatters.currency(unitCost)} / ${_singularStockUnit(stockUnit)}';
+              '${Formatters.number(stockQty)} ${_shortUnit(stockUnit)} • ${Formatters.currency(unitCost)} / ${_singularUnit(stockUnit)}';
         } else if (items.length > 1) {
-          final firstName = items.first['ingredient_name'] as String? ?? ref;
+          final firstName = items.first['ingredient_name'] as String? ?? 'Stock Inflow';
           titleText = '$firstName +${items.length - 1} more';
-          final units = items.map((e) => _shortStockUnit(e['stock_unit'] as String? ?? 'pieces')).toSet();
-          final sumQty = items.fold<double>(0.0, (s, e) => s + (e['stock_quantity'] as num).toDouble());
-          qtyLineText = units.length == 1
-              ? '${items.length} items  •  ${Formatters.number(sumQty)} ${units.first} total'
-              : '${items.length} ingredients  •  ${Formatters.displayDate(date)}';
+          qtyLineText = items.map((it) {
+            final iName = it['ingredient_name'] as String? ?? 'Item';
+            final sQty = (it['stock_quantity'] as num).toDouble();
+            final sUnit = _shortUnit(it['stock_unit'] as String? ?? 'pieces');
+            final uCost = (it['unit_cost'] as num).toDouble();
+            return '$iName: ${Formatters.number(sQty)} $sUnit • ${Formatters.currency(uCost)}/${_singularUnit(sUnit)}';
+          }).join('\n');
         } else {
-          titleText = ref;
-          qtyLineText = Formatters.displayDate(date);
+          titleText = 'Stock Inflow';
+          qtyLineText = Formatters.displayDate(p['purchase_date'] as String? ?? '');
         }
 
-        final statusBg = isCancelled
-            ? (isDark ? const Color(0xFF3A181A) : const Color(0xFFFEE2E2))
-            : (isDark ? const Color(0xFF16361D) : const Color(0xFFDCFCE7));
-        final statusFg = isCancelled
-            ? (isDark ? const Color(0xFFF87171) : AppColors.danger)
-            : (isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D));
-        final statusLabel = isCancelled ? 'Cancelled' : 'Confirmed';
+        final statusBg = isReversed
+            ? (isDark ? AppColors.darkDangerBackground : const Color(0xFFFEE2E2))
+            : (isDark ? AppColors.darkSuccessBackground : const Color(0xFFDCFCE7));
+        final statusFg = isReversed
+            ? (isDark ? AppColors.highlightRed : AppColors.danger)
+            : (isDark ? AppColors.highlightGreen : const Color(0xFF15803D));
+        final statusLabel = isReversed ? 'Reversed' : 'Confirmed';
 
         return Container(
           decoration: BoxDecoration(
-            color: isDark ? const Color(0xFF1A110C) : AppColors.cardLight,
+            color: cardBg,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: isDark ? const Color(0xFF3B281D) : AppColors.borderLight,
-              width: 1.0,
-            ),
+            border: Border.all(color: borderColor, width: 1.0),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Column(
@@ -933,10 +1850,10 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                       style: TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w700,
-                        color: isCancelled
+                        color: isReversed
                             ? subColor
                             : (isDark ? AppColors.textDark : AppColors.darkText),
-                        decoration: isCancelled ? TextDecoration.lineThrough : null,
+                        decoration: isReversed ? TextDecoration.lineThrough : null,
                       ),
                     ),
                   ),
@@ -946,8 +1863,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                     style: TextStyle(
                       fontSize: 15.5,
                       fontWeight: FontWeight.w800,
-                      color: isCancelled ? Colors.grey : amountColor,
-                      decoration: isCancelled ? TextDecoration.lineThrough : null,
+                      color: isReversed ? subColor : amountColor,
+                      decoration: isReversed ? TextDecoration.lineThrough : null,
                     ),
                   ),
                 ],
@@ -959,9 +1876,10 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                   fontSize: 13,
                   color: qtyColor,
                   fontWeight: FontWeight.w500,
+                  height: 1.35,
                 ),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 5),
               Row(
                 children: [
                   Icon(Icons.storefront_outlined, size: 14, color: subColor),
@@ -980,166 +1898,83 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
-                        decoration: BoxDecoration(
-                          color: statusBg,
-                          borderRadius: BorderRadius.circular(20),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: statusBg,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(color: statusFg, shape: BoxShape.circle),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(color: statusFg, shape: BoxShape.circle),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              statusLabel,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: statusFg,
-                              ),
-                            ),
-                          ],
+                        const SizedBox(width: 6),
+                        Text(
+                          statusLabel,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: statusFg,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(14),
-                        onTap: () {
-                          FeedbackService.instance.selectionClick();
-                          setState(() {
-                            if (isExpanded) {
-                              _expandedPurchaseIds.remove(id);
-                            } else {
-                              _expandedPurchaseIds.add(id);
-                            }
-                          });
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      ],
+                    ),
+                  ),
+                  if (!isReversed)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () => _openReverseModalSheet(p),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 36, minWidth: 88),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: borderColor),
+                          ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
+                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
+                              Icon(Icons.replay, size: 14, color: amountColor),
+                              const SizedBox(width: 5),
                               Text(
-                                isExpanded ? 'Less' : 'View more',
+                                'Reverse',
                                 style: TextStyle(
-                                  fontSize: 11.5,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w600,
-                                  color: isDark
-                                      ? AppColors.highlightYellow.withValues(alpha: 0.9)
-                                      : AppColors.primary,
+                                  color: isDark ? AppColors.textDark : AppColors.darkText,
                                 ),
-                              ),
-                              const SizedBox(width: 2),
-                              Icon(
-                                isExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                                size: 15,
-                                color: isDark
-                                    ? AppColors.highlightYellow.withValues(alpha: 0.9)
-                                    : AppColors.primary,
                               ),
                             ],
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                  if (!isCancelled)
-                    InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: () => _confirmCancelPurchase(id, ref),
+                    )
+                  else
+                    Flexible(
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF241710) : AppColors.surfaceWarm,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: isDark ? const Color(0xFF4D3526) : AppColors.borderLight,
-                          ),
+                          color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: borderColor),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.replay,
-                              size: 14,
-                              color: amountColor,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              'Reverse',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: isDark ? AppColors.textDark : AppColors.darkText,
-                              ),
-                            ),
-                          ],
+                        child: Text(
+                          _formatReversedChip(reversedAt, reversalReason),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: subColor),
                         ),
                       ),
                     ),
                 ],
               ),
-              if (isExpanded) ...[
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF130C08) : AppColors.surfaceWarm,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: isDark ? const Color(0xFF2F2017) : AppColors.borderLight,
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Invoice: #$ref  •  ${Formatters.displayDate(date)}  •  $paymentStatus',
-                        style: TextStyle(fontSize: 11, color: subColor, fontWeight: FontWeight.w600),
-                      ),
-                      if (items.length == 1 &&
-                          (items.first['package_unit'] as String? ?? '') !=
-                              (items.first['stock_unit'] as String? ?? '')) ...[
-                        const SizedBox(height: 3),
-                        Text(
-                          'Pack: ${Formatters.number((items.first['package_quantity'] as num).toDouble())} ${items.first['package_unit']} (${Formatters.number((items.first['conversion_multiplier'] as num).toDouble())} ${_shortStockUnit(items.first['stock_unit'] as String? ?? 'pieces')} each)',
-                          style: TextStyle(fontSize: 11, color: subColor),
-                        ),
-                      ],
-                      if (items.length > 1) ...[
-                        const SizedBox(height: 4),
-                        ...items.map((it) {
-                          final iName = it['ingredient_name'] as String? ?? 'Item';
-                          final sQty = (it['stock_quantity'] as num).toDouble();
-                          final sUnit = _shortStockUnit(it['stock_unit'] as String? ?? 'pieces');
-                          final uCost = (it['unit_cost'] as num).toDouble();
-                          final tCost = (it['total_cost'] as num).toDouble();
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 1.5),
-                            child: Text(
-                              '• $iName: ${Formatters.number(sQty)} $sUnit @ ${Formatters.currency(uCost)} = ${Formatters.currency(tCost)}',
-                              style: TextStyle(fontSize: 11, color: qtyColor),
-                            ),
-                          );
-                        }),
-                      ],
-                      if (notes.isNotEmpty) ...[
-                        const SizedBox(height: 3),
-                        Text('Notes: $notes', style: TextStyle(fontSize: 11, color: subColor)),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
             ],
           ),
         );
@@ -1147,50 +1982,13 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     );
   }
 
-  void _confirmCancelPurchase(int purchaseId, String ref) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) {
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        return AlertDialog(
-          title: Text('Cancel Purchase #$ref?'),
-          content: const Text('This will safely reverse the stock movements and reduce the corresponding inventory batches.'),
-          actions: [
-            OutlinedButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-                side: BorderSide(color: isDark ? AppColors.borderDark : AppColors.borderLight),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              ),
-              child: const Text('No, Keep'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: isDark ? AppColors.highlightRed : AppColors.danger,
-                foregroundColor: Colors.white,
-                elevation: isDark ? 2 : 0,
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-              ),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Yes, Cancel Purchase', style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ],
-        );
-      },
-    );
-
-    if (confirmed == true) {
-      await _purchaseService.cancelPurchase(purchaseId, 'Cancelled by user');
-      FeedbackService.instance.actionSuccess();
-      _loadInitialData();
-      if (mounted) {
-        await LowStockAlertService.instance.notifyIfLowStock(
-          context: context,
-          requireStockHistory: true,
-          forcePopup: true,
-        );
-      }
-    }
+  String _formatReversedChip(String? reversedAt, String reason) {
+    final datePart = (reversedAt != null && reversedAt.length >= 10)
+        ? Formatters.displayDate(reversedAt.substring(0, 10))
+        : null;
+    if (reason.isNotEmpty && datePart != null) return '$reason • $datePart';
+    if (reason.isNotEmpty) return reason;
+    if (datePart != null) return 'Reversed $datePart';
+    return 'Reversed';
   }
 }
