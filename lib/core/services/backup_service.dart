@@ -25,6 +25,7 @@ class BackupService {
     'product_recipe_items',
     'purchases',
     'purchase_items',
+    'inflow_presets',
     'stock_batches',
     'stock_movements',
     'daily_sales',

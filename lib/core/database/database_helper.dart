@@ -8,7 +8,7 @@ class DatabaseHelper {
 
   DatabaseHelper._init();
 
-  static const int databaseVersion = 2;
+  static const int databaseVersion = 3;
 
   // For testing: allow injecting an in-memory or custom Database
   static void setDatabaseForTesting(Database testDb) {
@@ -76,10 +76,171 @@ class DatabaseHelper {
     if (oldVersion < 2) {
       await _ensureTomatoSlicesConfigured(db);
     }
+    if (oldVersion < 3) {
+      await _migrateToV3(db);
+    }
     await _ensurePaperServiettesConfigured(db);
     await _ensureSaladLeavesInGrams(db);
     await _ensureSausageBunsNoSaladLeaves(db);
     await _ensureChineseRollsConfigured(db);
+    await _ensureV3Defaults(db);
+  }
+
+  Future<bool> _columnExists(Database db, String table, String column) async {
+    final cols = await db.rawQuery('PRAGMA table_info($table)');
+    return cols.any((c) => c['name'] == column);
+  }
+
+  Future<void> _migrateToV3(Database db) async {
+    if (!await _columnExists(db, 'ingredients', 'category')) {
+      await db.execute("ALTER TABLE ingredients ADD COLUMN category TEXT NOT NULL DEFAULT 'Sauces & Condiments'");
+    }
+    if (!await _columnExists(db, 'ingredients', 'last_unit_cost')) {
+      await db.execute('ALTER TABLE ingredients ADD COLUMN last_unit_cost REAL');
+    }
+    if (!await _columnExists(db, 'ingredients', 'units_per_pack')) {
+      await db.execute('ALTER TABLE ingredients ADD COLUMN units_per_pack REAL NOT NULL DEFAULT 1.0');
+    }
+    if (!await _columnExists(db, 'ingredients', 'prep_target_quantity')) {
+      await db.execute('ALTER TABLE ingredients ADD COLUMN prep_target_quantity REAL NOT NULL DEFAULT 0.0');
+    }
+
+    if (!await _columnExists(db, 'purchases', 'payment_terms')) {
+      await db.execute("ALTER TABLE purchases ADD COLUMN payment_terms TEXT NOT NULL DEFAULT 'cash_on_delivery'");
+    }
+    if (!await _columnExists(db, 'purchases', 'reversed_at')) {
+      await db.execute('ALTER TABLE purchases ADD COLUMN reversed_at TEXT');
+    }
+    if (!await _columnExists(db, 'purchases', 'reversal_reason')) {
+      await db.execute('ALTER TABLE purchases ADD COLUMN reversal_reason TEXT');
+    }
+    if (!await _columnExists(db, 'purchases', 'settled_at')) {
+      await db.execute('ALTER TABLE purchases ADD COLUMN settled_at TEXT');
+    }
+
+    if (!await _columnExists(db, 'daily_sales', 'cash_amount')) {
+      await db.execute('ALTER TABLE daily_sales ADD COLUMN cash_amount REAL NOT NULL DEFAULT 0.0');
+    }
+    if (!await _columnExists(db, 'daily_sales', 'bank_qr_amount')) {
+      await db.execute('ALTER TABLE daily_sales ADD COLUMN bank_qr_amount REAL NOT NULL DEFAULT 0.0');
+    }
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS inflow_presets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        supplier_name TEXT NOT NULL,
+        ingredient_id INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+        quantity REAL NOT NULL,
+        unit_price REAL NOT NULL,
+        unit_mode TEXT NOT NULL DEFAULT 'pcs',
+        category TEXT NOT NULL,
+        payment_terms TEXT NOT NULL DEFAULT 'cash_on_delivery',
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      UPDATE daily_sales
+      SET cash_amount = total_revenue
+      WHERE (cash_amount + bank_qr_amount) <= 0.0001 AND total_revenue > 0
+    ''');
+  }
+
+  Future<void> _ensureV3Defaults(Database db) async {
+    try {
+      await db.insert(
+        'app_settings',
+        {'key': 'business_location', 'value': 'Richmo Pizzeria - Suwarapola Branch, Suwarapola, Piliyandala, Sri Lanka'},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      final marginSetting = await db.query(
+        'app_settings',
+        where: 'key = ?',
+        whereArgs: ['min_margin_threshold'],
+      );
+      if (marginSetting.isEmpty) {
+        await db.insert('app_settings', {'key': 'min_margin_threshold', 'value': '30.0'});
+      }
+
+      // Ensure last_unit_cost is hydrated from latest confirmed purchase item when missing
+      final ings = await db.query('ingredients');
+      for (final ing in ings) {
+        final id = ing['id'] as int;
+        final name = (ing['name'] as String? ?? '').toLowerCase();
+        final currentCat = ing['category'] as String? ?? '';
+        final currentUpp = (ing['units_per_pack'] as num?)?.toDouble() ?? 1.0;
+
+        String resolvedCat = currentCat;
+        double resolvedUpp = currentUpp;
+        double resolvedTarget = (ing['prep_target_quantity'] as num?)?.toDouble() ?? 0.0;
+
+        if (name.contains('bun') && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
+          resolvedCat = 'Bakery / Savory Buns';
+        } else if (name.contains('sausage') && !name.contains('bun') && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
+          resolvedCat = 'Certified Branded Meats';
+          if (resolvedUpp <= 1.0) resolvedUpp = 10.0;
+        } else if (name.contains('egg') && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
+          resolvedCat = 'Dairy & Eggs';
+        } else if ((name.contains('salad') || name.contains('tomato')) && !name.contains('sauce') && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
+          resolvedCat = 'Fresh Produce';
+        } else if ((name.contains('serviet') || name.contains('bag')) && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
+          resolvedCat = 'Packaging';
+          if (resolvedUpp <= 1.0) resolvedUpp = 100.0;
+        } else if (name.contains('roll') && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
+          resolvedCat = 'Ready-to-Fry Catering';
+          if (resolvedUpp <= 1.0) resolvedUpp = 10.0;
+        }
+
+        if (resolvedTarget == 0.0) {
+          if (name.contains('sausage bun')) {
+            resolvedTarget = 30.0;
+          } else if (name.contains('burger bun')) {
+            resolvedTarget = 20.0;
+          } else if (name.contains('sausage') && !name.contains('bun')) {
+            resolvedTarget = 50.0;
+          } else if (name.contains('egg')) {
+            resolvedTarget = 25.0;
+          } else if (name.contains('roll')) {
+            resolvedTarget = 20.0;
+          }
+        }
+
+        double? lastCost = (ing['last_unit_cost'] as num?)?.toDouble();
+        if (lastCost == null) {
+          final latestPi = await db.rawQuery('''
+            SELECT pi.unit_cost
+            FROM purchase_items pi
+            JOIN purchases p ON p.id = pi.purchase_id
+            WHERE pi.ingredient_id = ? AND p.status = 'confirmed'
+            ORDER BY p.purchase_date DESC, pi.id DESC
+            LIMIT 1
+          ''', [id]);
+          if (latestPi.isNotEmpty) {
+            lastCost = (latestPi.first['unit_cost'] as num).toDouble();
+          }
+        }
+
+        if (resolvedCat != currentCat ||
+            resolvedUpp != currentUpp ||
+            resolvedTarget != ((ing['prep_target_quantity'] as num?)?.toDouble() ?? 0.0) ||
+            lastCost != ing['last_unit_cost']) {
+          await db.update(
+            'ingredients',
+            {
+              'category': resolvedCat.isEmpty ? 'Sauces & Condiments' : resolvedCat,
+              'units_per_pack': resolvedUpp,
+              'prep_target_quantity': resolvedTarget,
+              'last_unit_cost': ?lastCost,
+            },
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+      }
+    } catch (_) {
+      // Safe guard if DB is still mid-init
+    }
   }
 
   Future<void> _ensureSausageBunsNoSaladLeaves(Database db) async {
@@ -609,6 +770,10 @@ class DatabaseHelper {
         min_stock_level REAL NOT NULL DEFAULT 0.0,
         default_usable_days INTEGER,
         default_storage_info TEXT,
+        category TEXT NOT NULL DEFAULT 'Sauces & Condiments',
+        last_unit_cost REAL,
+        units_per_pack REAL NOT NULL DEFAULT 1.0,
+        prep_target_quantity REAL NOT NULL DEFAULT 0.0,
         is_active INTEGER NOT NULL DEFAULT 1,
         notes TEXT,
         created_at TEXT NOT NULL,
@@ -684,6 +849,10 @@ class DatabaseHelper {
         status TEXT NOT NULL DEFAULT 'confirmed',
         total_amount REAL NOT NULL DEFAULT 0.0,
         payment_status TEXT NOT NULL DEFAULT 'paid',
+        payment_terms TEXT NOT NULL DEFAULT 'cash_on_delivery',
+        reversed_at TEXT,
+        reversal_reason TEXT,
+        settled_at TEXT,
         notes TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -757,6 +926,8 @@ class DatabaseHelper {
         sale_date TEXT UNIQUE NOT NULL,
         total_revenue REAL NOT NULL DEFAULT 0.0,
         total_cogs REAL NOT NULL DEFAULT 0.0,
+        cash_amount REAL NOT NULL DEFAULT 0.0,
+        bank_qr_amount REAL NOT NULL DEFAULT 0.0,
         notes TEXT,
         is_reconciled INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
@@ -923,6 +1094,22 @@ class DatabaseHelper {
       )
     ''');
 
+    // 24. Inflow Presets
+    await db.execute('''
+      CREATE TABLE inflow_presets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        supplier_name TEXT NOT NULL,
+        ingredient_id INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+        quantity REAL NOT NULL,
+        unit_price REAL NOT NULL,
+        unit_mode TEXT NOT NULL DEFAULT 'pcs',
+        category TEXT NOT NULL,
+        payment_terms TEXT NOT NULL DEFAULT 'cash_on_delivery',
+        created_at TEXT NOT NULL
+      )
+    ''');
+
     // Performance Indexes
     await db.execute('CREATE INDEX idx_products_active ON products(is_active)');
     await db.execute('CREATE INDEX idx_ingredients_active ON ingredients(is_active)');
@@ -998,29 +1185,32 @@ class DatabaseHelper {
 
     // 2. Initial Ingredients
     final initialIngredients = [
-      {'id': 1, 'name': 'Sausage Buns', 'unit': 'pieces', 'min': 20.0, 'days': 3, 'storage': 'Bakery crate, ambient dry shelf'},
-      {'id': 2, 'name': 'Omelette Burger Buns', 'unit': 'pieces', 'min': 15.0, 'days': 3, 'storage': 'Bakery crate, ambient dry shelf'},
-      {'id': 3, 'name': 'Sausages', 'unit': 'pieces', 'min': 30.0, 'days': 7, 'storage': 'Chilled refrigerator 2-4 C'},
-      {'id': 4, 'name': 'Eggs', 'unit': 'pieces', 'min': 20.0, 'days': 7, 'storage': 'Egg rack, cool storage'},
-      {'id': 5, 'name': 'Mayonnaise', 'unit': 'ml', 'min': 200.0, 'days': 7, 'storage': 'Refrigerate after opening'},
-      {'id': 6, 'name': 'Tomato Sauce', 'unit': 'ml', 'min': 200.0, 'days': 7, 'storage': 'Refrigerate after opening'},
-      {'id': 7, 'name': 'Salad Leaves', 'unit': 'grams', 'min': 100.0, 'days': 2, 'storage': 'Crisper drawer, chilled'},
-      {'id': 8, 'name': 'Cooking Oil', 'unit': 'ml', 'min': 500.0, 'days': null, 'storage': 'Pantry shelf'},
-      {'id': 9, 'name': 'Packaging Bags', 'unit': 'pieces', 'min': 50.0, 'days': null, 'storage': 'Packaging dry shelf'},
-      {'id': 10, 'name': 'Tomatoes', 'unit': 'grams', 'min': 200.0, 'days': 3, 'storage': 'Chilled container, refrigerated'},
-      {'id': 11, 'name': 'Paper Serviettes', 'unit': 'pieces', 'min': 100.0, 'days': null, 'storage': 'Packaging / counter shelf'},
-      {'id': 12, 'name': 'Chinese Rolls', 'unit': 'pieces', 'min': 20.0, 'days': 3, 'storage': 'Chilled container, refrigerator / freezer'},
+      {'id': 1, 'name': 'Sausage Buns', 'unit': 'pieces', 'min': 20.0, 'days': 3, 'storage': 'Bakery crate, ambient dry shelf', 'cat': 'Bakery / Savory Buns', 'upp': 1.0, 'target': 30.0},
+      {'id': 2, 'name': 'Omelette Burger Buns', 'unit': 'pieces', 'min': 15.0, 'days': 3, 'storage': 'Bakery crate, ambient dry shelf', 'cat': 'Bakery / Savory Buns', 'upp': 1.0, 'target': 20.0},
+      {'id': 3, 'name': 'Sausages', 'unit': 'pieces', 'min': 30.0, 'days': 7, 'storage': 'Chilled refrigerator 2-4 C', 'cat': 'Certified Branded Meats', 'upp': 10.0, 'target': 50.0, 'desc': 'Certified branded sausage packs (e.g., Goldi / Keells)'},
+      {'id': 4, 'name': 'Eggs', 'unit': 'pieces', 'min': 20.0, 'days': 7, 'storage': 'Egg rack, cool storage', 'cat': 'Dairy & Eggs', 'upp': 1.0, 'target': 25.0},
+      {'id': 5, 'name': 'Mayonnaise', 'unit': 'ml', 'min': 200.0, 'days': 7, 'storage': 'Refrigerate after opening', 'cat': 'Sauces & Condiments', 'upp': 500.0, 'target': 500.0},
+      {'id': 6, 'name': 'Tomato Sauce', 'unit': 'ml', 'min': 200.0, 'days': 7, 'storage': 'Refrigerate after opening', 'cat': 'Sauces & Condiments', 'upp': 500.0, 'target': 500.0},
+      {'id': 7, 'name': 'Salad Leaves', 'unit': 'grams', 'min': 100.0, 'days': 2, 'storage': 'Crisper drawer, chilled', 'cat': 'Fresh Produce', 'upp': 250.0, 'target': 150.0},
+      {'id': 8, 'name': 'Cooking Oil', 'unit': 'ml', 'min': 500.0, 'days': null, 'storage': 'Pantry shelf', 'cat': 'Sauces & Condiments', 'upp': 1000.0, 'target': 1000.0},
+      {'id': 9, 'name': 'Packaging Bags', 'unit': 'pieces', 'min': 50.0, 'days': null, 'storage': 'Packaging dry shelf', 'cat': 'Packaging', 'upp': 100.0, 'target': 100.0},
+      {'id': 10, 'name': 'Tomatoes', 'unit': 'grams', 'min': 200.0, 'days': 3, 'storage': 'Chilled container, refrigerated', 'cat': 'Fresh Produce', 'upp': 500.0, 'target': 250.0},
+      {'id': 11, 'name': 'Paper Serviettes', 'unit': 'pieces', 'min': 100.0, 'days': null, 'storage': 'Packaging / counter shelf', 'cat': 'Packaging', 'upp': 100.0, 'target': 100.0},
+      {'id': 12, 'name': 'Chinese Rolls', 'unit': 'pieces', 'min': 20.0, 'days': 3, 'storage': 'Chilled container, refrigerator / freezer', 'cat': 'Ready-to-Fry Catering', 'upp': 10.0, 'target': 20.0},
     ];
 
     for (final ing in initialIngredients) {
       await db.insert('ingredients', {
         'id': ing['id'],
         'name': ing['name'],
-        'description': 'Standard bakery / food ingredient',
+        'description': ing['desc'] ?? 'Standard bakery / food ingredient',
         'measurement_unit': ing['unit'],
         'min_stock_level': ing['min'],
         'default_usable_days': ing['days'],
         'default_storage_info': ing['storage'],
+        'category': ing['cat'],
+        'units_per_pack': ing['upp'],
+        'prep_target_quantity': ing['target'],
         'is_active': 1,
         'notes': 'Default seeded item',
         'created_at': now,
@@ -1211,12 +1401,13 @@ class DatabaseHelper {
 
     // 5. App Settings
     await db.insert('app_settings', {'key': 'business_name', 'value': 'Morning Cafe'});
-    await db.insert('app_settings', {'key': 'business_location', 'value': 'Piliyandala, Sri Lanka'});
+    await db.insert('app_settings', {'key': 'business_location', 'value': 'Richmo Pizzeria - Suwarapola Branch, Suwarapola, Piliyandala, Sri Lanka'});
     await db.insert('app_settings', {'key': 'currency', 'value': 'LKR'});
     await db.insert('app_settings', {'key': 'timezone', 'value': 'Asia/Colombo'});
     await db.insert('app_settings', {'key': 'theme_mode', 'value': 'system'});
     await db.insert('app_settings', {'key': 'biometric_enabled', 'value': 'false'});
     await db.insert('app_settings', {'key': 'last_backup_date', 'value': ''});
+    await db.insert('app_settings', {'key': 'min_margin_threshold', 'value': '30.0'});
     await db.insert('app_settings', {'key': 'chinese_rolls_seeded', 'value': 'true'});
     await db.insert('app_settings', {'key': 'chinese_rolls_pack_seeded', 'value': 'true'});
   }
