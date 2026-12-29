@@ -565,6 +565,194 @@ class InventoryService {
     );
   }
 
+  /// Returns stock movements newest-first with active/reversed status for the Stock Movement Ledger UI.
+  Future<List<Map<String, dynamic>>> getStockMovementsLedger({int limit = 150}) async {
+    final db = await _dbHelper.database;
+    return await db.rawQuery('''
+      SELECT
+        sm.*,
+        i.name as ingredient_name,
+        i.measurement_unit as stock_unit,
+        CASE
+          WHEN sm.movement_type = 'correction' THEN 0
+          WHEN sm.reference_type = 'purchase' AND EXISTS (
+            SELECT 1 FROM purchases p WHERE p.id = sm.reference_id AND p.status IN ('reversed', 'cancelled')
+          ) THEN 1
+          WHEN sm.reference_type = 'wastage' AND NOT EXISTS (
+            SELECT 1 FROM stock_wastage sw WHERE sw.id = sm.reference_id
+          ) THEN 1
+          WHEN sm.reference_type = 'sale' AND (
+            EXISTS (
+              SELECT 1 FROM daily_sales ds WHERE ds.id = sm.reference_id AND ds.notes LIKE 'CANCELLED:%'
+            )
+            OR EXISTS (
+              SELECT 1 FROM stock_movements c
+              WHERE c.reference_type = 'sale' AND c.reference_id = sm.reference_id
+                AND c.ingredient_id = sm.ingredient_id
+                AND c.movement_type = 'correction' AND c.id > sm.id
+            )
+          ) THEN 1
+          WHEN sm.reference_type = 'opening_stock' AND EXISTS (
+            SELECT 1 FROM stock_movements c
+            WHERE c.reference_type = 'opening_stock' AND c.reference_id = sm.reference_id
+              AND c.movement_type = 'correction' AND c.id > sm.id
+          ) THEN 1
+          WHEN EXISTS (
+            SELECT 1 FROM stock_movements c
+            WHERE c.reference_type = 'movement_reversal' AND c.reference_id = sm.id
+              AND c.movement_type = 'correction'
+          ) THEN 1
+          WHEN sm.reference_type = 'stock_count' AND EXISTS (
+            SELECT 1 FROM stock_movements c
+            WHERE c.reference_type = 'stock_count' AND c.reference_id = sm.reference_id
+              AND c.ingredient_id = sm.ingredient_id
+              AND c.movement_type = 'correction' AND c.id > sm.id
+          ) THEN 1
+          ELSE 0
+        END as is_reversed
+      FROM stock_movements sm
+      JOIN ingredients i ON sm.ingredient_id = i.id
+      ORDER BY sm.movement_date DESC, sm.id DESC
+      LIMIT ?
+    ''', [limit]);
+  }
+
+  /// Reverses an opening stock batch if none of its quantity has been consumed yet.
+  Future<void> reverseOpeningStock(int batchId, {required String reason}) async {
+    final db = await _dbHelper.database;
+    final now = DateTime.now().toIso8601String();
+    await db.transaction((txn) async {
+      final rows = await txn.query('stock_batches', where: 'id = ?', whereArgs: [batchId]);
+      if (rows.isEmpty) {
+        throw StateError('Opening stock batch not found.');
+      }
+      final b = rows.first;
+      final initial = (b['initial_quantity'] as num).toDouble();
+      final remaining = (b['remaining_quantity'] as num).toDouble();
+      if (remaining <= 0.0001 && b['status'] == 'depleted') {
+        throw StateError('Opening stock batch is already reversed or depleted.');
+      }
+      if (remaining + 0.0001 < initial) {
+        final consumed = initial - remaining;
+        throw StateError(
+          'Cannot reverse opening stock: ${consumed.toStringAsFixed(consumed % 1 == 0 ? 0 : 1)} units were already consumed.',
+        );
+      }
+
+      await reverseMovementsForReference(
+        txn: txn,
+        referenceType: 'opening_stock',
+        referenceId: batchId,
+        reversalReason: reason,
+      );
+
+      await txn.update(
+        'stock_batches',
+        {'remaining_quantity': 0.0, 'status': 'depleted', 'updated_at': now},
+        where: 'id = ?',
+        whereArgs: [batchId],
+      );
+
+      await AuditService.log(
+        actionType: 'reverse',
+        tableName: 'stock_batches',
+        recordId: batchId,
+        description: 'Reversed opening stock batch #$batchId ($reason)',
+        txn: txn,
+      );
+    });
+  }
+
+  /// Reverses a single non-purchase/non-sale/non-wastage stock adjustment movement row safely.
+  Future<void> reverseSingleStockAdjustment(int movementId, {required String reason}) async {
+    final db = await _dbHelper.database;
+    final now = DateTime.now().toIso8601String();
+
+    await db.transaction((txn) async {
+      final rows = await txn.query('stock_movements', where: 'id = ?', whereArgs: [movementId]);
+      if (rows.isEmpty) throw StateError('Stock movement not found.');
+      final m = rows.first;
+
+      if (m['movement_type'] == 'correction') {
+        throw StateError('Cannot reverse a correction entry.');
+      }
+
+      final alreadyReversed = await txn.query(
+        'stock_movements',
+        where: "reference_type = 'movement_reversal' AND reference_id = ? AND movement_type = 'correction'",
+        whereArgs: [movementId],
+      );
+      if (alreadyReversed.isNotEmpty) {
+        throw StateError('This stock movement has already been reversed.');
+      }
+
+      final qty = (m['quantity'] as num).toDouble();
+      final batchId = m['batch_id'] as int?;
+      final ingredientId = m['ingredient_id'] as int;
+      final unitCost = (m['unit_cost'] as num).toDouble();
+      final totalCost = (m['total_cost'] as num).toDouble().abs();
+      final moveDate = m['movement_date'] as String;
+
+      if (qty > 0) {
+        // Reversing an addition -> verify batch still holds enough stock
+        if (batchId != null) {
+          final batches = await txn.query('stock_batches', where: 'id = ?', whereArgs: [batchId]);
+          if (batches.isNotEmpty) {
+            final rem = (batches.first['remaining_quantity'] as num).toDouble();
+            if (rem + 0.0001 < qty) {
+              throw StateError(
+                'Cannot reverse this addition: part of the batch (${(qty - rem).toStringAsFixed(1)}) was already consumed.',
+              );
+            }
+            final nextRem = max(0.0, rem - qty);
+            await txn.update(
+              'stock_batches',
+              {
+                'remaining_quantity': nextRem,
+                'status': nextRem <= 0.0001 ? 'depleted' : 'active',
+                'updated_at': now,
+              },
+              where: 'id = ?',
+              whereArgs: [batchId],
+            );
+          }
+        }
+      } else if (qty < 0 && batchId != null) {
+        // Reversing a deduction -> restore quantity to batch
+        final restoreQty = qty.abs();
+        await txn.execute('''
+          UPDATE stock_batches
+          SET remaining_quantity = remaining_quantity + ?, status = 'active', updated_at = ?
+          WHERE id = ?
+        ''', [restoreQty, now, batchId]);
+      }
+
+      final corrCode = 'CORR-${DateTime.now().millisecondsSinceEpoch}-${Random().nextInt(9999)}';
+      await txn.insert('stock_movements', {
+        'movement_code': corrCode,
+        'ingredient_id': ingredientId,
+        'batch_id': batchId,
+        'movement_type': 'correction',
+        'quantity': -qty,
+        'unit_cost': unitCost,
+        'total_cost': totalCost,
+        'movement_date': moveDate,
+        'reference_type': 'movement_reversal',
+        'reference_id': movementId,
+        'notes': 'Reversed movement #$movementId: $reason',
+        'created_at': now,
+      });
+
+      await AuditService.log(
+        actionType: 'reverse',
+        tableName: 'stock_movements',
+        recordId: movementId,
+        description: 'Reversed stock movement #$movementId ($reason)',
+        txn: txn,
+      );
+    });
+  }
+
   /// Helper to return all batches for an ingredient
   Future<List<Map<String, dynamic>>> getBatchDetails(int ingredientId) async {
     return await getStockBatches(ingredientId: ingredientId);

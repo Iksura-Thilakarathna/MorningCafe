@@ -2,11 +2,15 @@ import 'dart:math';
 import 'package:sqflite/sqflite.dart';
 import '../../../core/database/database_helper.dart';
 import '../../../core/services/audit_service.dart';
+import '../../inventory/data/inventory_service.dart';
 
 class WastageService {
   final DatabaseHelper _dbHelper;
+  final InventoryService _inventoryService;
 
-  WastageService([DatabaseHelper? dbHelper]) : _dbHelper = dbHelper ?? DatabaseHelper.instance;
+  WastageService([DatabaseHelper? dbHelper, InventoryService? inventoryService])
+      : _dbHelper = dbHelper ?? DatabaseHelper.instance,
+        _inventoryService = inventoryService ?? InventoryService(dbHelper);
 
   Future<Map<String, dynamic>> _recordWastageInTxn({
     required Transaction txn,
@@ -210,6 +214,36 @@ class WastageService {
         grandCost += (res['total_cost'] as num).toDouble();
       }
       return grandCost;
+    });
+  }
+
+  /// Reverses a recorded wastage entry atomically, restoring stock batches and removing the wastage cost entry.
+  Future<void> reverseWastage(int wastageId, {required String reason}) async {
+    final db = await _dbHelper.database;
+    await db.transaction((txn) async {
+      final rows = await txn.query('stock_wastage', where: 'id = ?', whereArgs: [wastageId]);
+      if (rows.isEmpty) {
+        throw StateError('Wastage record not found or already reversed.');
+      }
+      final w = rows.first;
+
+      await _inventoryService.reverseMovementsForReference(
+        txn: txn,
+        referenceType: 'wastage',
+        referenceId: wastageId,
+        reversalReason: reason,
+      );
+
+      await txn.delete('stock_wastage', where: 'id = ?', whereArgs: [wastageId]);
+
+      await AuditService.log(
+        actionType: 'reverse',
+        tableName: 'stock_wastage',
+        recordId: wastageId,
+        oldValues: w,
+        description: 'Reversed wastage #$wastageId ($reason)',
+        txn: txn,
+      );
     });
   }
 
