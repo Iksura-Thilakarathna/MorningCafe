@@ -5,9 +5,11 @@ import 'package:morning_cafe/core/database/database_helper.dart';
 import 'package:morning_cafe/core/theme/app_theme.dart';
 import 'package:morning_cafe/features/ingredients/data/ingredient_service.dart';
 import 'package:morning_cafe/features/inventory/presentation/inventory_screen.dart';
+import 'package:morning_cafe/features/inventory/presentation/stock_movements_screen.dart';
 import 'package:morning_cafe/features/more/presentation/more_screen.dart';
 import 'package:morning_cafe/features/purchases/data/purchase_service.dart';
 import 'package:morning_cafe/features/purchases/presentation/purchases_screen.dart';
+import 'package:morning_cafe/features/wastage/data/wastage_service.dart';
 
 void main() {
   sqfliteFfiInit();
@@ -143,5 +145,66 @@ void main() {
     expect(find.text('Stock Reconciliation'), findsNothing);
     expect(find.text('Pre-Open Prep Checklist'), findsOneWidget);
     expect(find.text('Supplier Balances'), findsOneWidget);
+  });
+
+  testWidgets('StockMovementsScreen shows Reverse option and reverses wastage cleanly',
+      (WidgetTester tester) async {
+    await tester.runAsync(() async {
+      db = await DatabaseHelper.createInMemoryDatabase();
+      final ings = await IngredientService().getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      await PurchaseService().createPurchase(
+        purchaseDate: '2026-12-29',
+        supplierName: 'Shantha Bakery',
+        items: [
+          {'ingredient_id': bunsId, 'package_quantity': 10.0, 'package_unit': 'pieces', 'total_cost': 350.0},
+        ],
+      );
+      await WastageService().recordWastage(
+        ingredientId: bunsId,
+        quantity: 2.0,
+        reason: 'Damaged',
+        wastageDate: '2026-12-29',
+      );
+    });
+
+    tester.view.physicalSize = const Size(412 * 2.5, 915 * 2.5);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const StockMovementsScreen(),
+      ),
+    );
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text('Reverse').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('Reverse'), findsNWidgets(2));
+    await tester.tap(find.text('Reverse').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Reverse Stock Movement'), findsOneWidget);
+
+    await tester.tap(find.text('Confirm Reverse'));
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text('Reversed').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Reversed'), findsOneWidget);
+    expect(find.text('Reversal Entry'), findsOneWidget);
   });
 }

@@ -2400,5 +2400,68 @@ void main() {
       );
       expect(await inventoryService.getUsableStock(rollsId, today), closeTo(0.0, 0.001));
     });
+
+    test('46. Stock Movement Ledger: reverseWastage, reverseOpeningStock, and reverseSingleStockAdjustment', () async {
+      final ings = await ingredientService.getIngredients();
+      final bunsId = ings.firstWhere((i) => i['name'] == 'Sausage Buns')['id'] as int;
+      const today = '2026-12-29';
+
+      // 1. Opening stock 10 buns -> reverseOpeningStock restores to 0 and prevents double reversal
+      final openBatchId = await inventoryService.recordOpeningStock(
+        ingredientId: bunsId,
+        quantity: 10.0,
+        unitCost: 35.0,
+        date: today,
+      );
+      await inventoryService.reverseOpeningStock(openBatchId, reason: 'Wrong entry');
+      expect(await inventoryService.getUsableStock(bunsId, today), closeTo(0.0, 0.001));
+      expect(
+        () => inventoryService.reverseOpeningStock(openBatchId, reason: 'Again'),
+        throwsA(isA<StateError>()),
+      );
+
+      // 2. Purchase 10 -> waste 3 -> reverseWastage restores 3 back to 10 and clears wastage cost
+      await purchaseService.createPurchase(
+        purchaseDate: today,
+        supplierName: 'Shantha Bakery',
+        items: [
+          {'ingredient_id': bunsId, 'package_quantity': 10.0, 'package_unit': 'pieces', 'total_cost': 350.0},
+        ],
+      );
+      final wId = await wastageService.recordWastage(
+        ingredientId: bunsId,
+        quantity: 3.0,
+        reason: 'Damaged',
+        wastageDate: today,
+      );
+      expect(await inventoryService.getUsableStock(bunsId, today), closeTo(7.0, 0.001));
+
+      await wastageService.reverseWastage(wId, reason: 'Mistake');
+      expect(await inventoryService.getUsableStock(bunsId, today), closeTo(10.0, 0.001));
+      final fin = await financeService.calculate(today, today);
+      expect((fin['wastage_cost'] as num).toDouble(), closeTo(0.0, 0.001));
+
+      // 3. Surplus stock_adjustment -> reverseSingleStockAdjustment deducts it and marks ledger row reversed
+      await inventoryService.performStockReconciliation(
+        countDate: today,
+        counts: [
+          {'ingredient_id': bunsId, 'physical_quantity': 15.0},
+        ],
+      );
+      expect(await inventoryService.getUsableStock(bunsId, today), closeTo(15.0, 0.001));
+
+      var ledger = await inventoryService.getStockMovementsLedger();
+      final adjMov = ledger.firstWhere(
+        (m) => m['ingredient_id'] == bunsId && m['movement_type'] == 'stock_adjustment',
+      );
+      expect(adjMov['is_reversed'], equals(0));
+
+      await inventoryService.reverseSingleStockAdjustment(adjMov['id'] as int, reason: 'Wrong count');
+      expect(await inventoryService.getUsableStock(bunsId, today), closeTo(10.0, 0.001));
+
+      ledger = await inventoryService.getStockMovementsLedger();
+      final updatedAdj = ledger.firstWhere((m) => m['id'] == adjMov['id']);
+      expect(updatedAdj['is_reversed'], equals(1));
+    });
   });
 }
