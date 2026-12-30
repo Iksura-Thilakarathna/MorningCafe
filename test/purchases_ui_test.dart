@@ -4,6 +4,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:morning_cafe/core/database/database_helper.dart';
 import 'package:morning_cafe/core/theme/app_theme.dart';
 import 'package:morning_cafe/core/utils/formatters.dart';
+import 'package:morning_cafe/features/dashboard/presentation/dashboard_screen.dart';
 import 'package:morning_cafe/features/finance/presentation/finance_screen.dart';
 import 'package:morning_cafe/features/income_expense/data/income_expense_service.dart';
 import 'package:morning_cafe/features/ingredients/data/ingredient_service.dart';
@@ -277,6 +278,8 @@ void main() {
     expect(find.text('Last Week Income Entry'), findsNothing);
 
     // Switch filter to Last Week -> only Last Week Income Entry
+    await tester.ensureVisible(find.text('Last Week'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Last Week'));
     await tester.pump();
     for (int i = 0; i < 30; i++) {
@@ -295,6 +298,8 @@ void main() {
     expect(find.text('Today Expense Entry'), findsNothing);
 
     // Switch filter to Today -> only Today Expense Entry
+    await tester.ensureVisible(find.text('Today'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Today'));
     await tester.pump();
     for (int i = 0; i < 30; i++) {
@@ -305,5 +310,65 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Today Expense Entry'), findsOneWidget);
     expect(find.text('Last Week Expense Entry'), findsNothing);
+  });
+
+  testWidgets('DashboardScreen removes Last 7 Days and shows Mon-Sun Last Week and Custom Range',
+      (WidgetTester tester) async {
+    await tester.runAsync(() async {
+      db = await DatabaseHelper.createInMemoryDatabase();
+    });
+
+    tester.view.physicalSize = const Size(412 * 2.5, 915 * 2.5);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: DashboardScreen(onNavigateTab: (_) {}),
+      ),
+    );
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text('OPERATIONAL NET PROFIT').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('Last 7 Days'), findsNothing);
+    expect(find.text('Previous Week'), findsNothing);
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.text('Yesterday'), findsOneWidget);
+    expect(find.text('This Week'), findsOneWidget);
+    expect(find.text('Last Week'), findsOneWidget);
+    expect(find.text('Custom Range'), findsOneWidget);
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final thisMonday = today.subtract(Duration(days: today.weekday - 1));
+    final lastMonday = thisMonday.subtract(const Duration(days: 7));
+    final lastSunday = thisMonday.subtract(const Duration(days: 1));
+    final expectedLastWeekRange =
+        '${Formatters.displayDate(Formatters.date(lastMonday))} - ${Formatters.displayDate(Formatters.date(lastSunday))}';
+
+    await tester.ensureVisible(find.text('Last Week'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Last Week'));
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text(expectedLastWeekRange).evaluate().isNotEmpty &&
+          find.text('OPERATIONAL NET PROFIT').evaluate().isNotEmpty) {
+        break;
+      }
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(find.text(expectedLastWeekRange), findsOneWidget);
   });
 }
