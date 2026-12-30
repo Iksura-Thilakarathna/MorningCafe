@@ -88,8 +88,8 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
     final eDate = Formatters.date(_endDate);
 
     final results = await Future.wait([
-      _incomeExpenseService.getIncomeList(),
-      _incomeExpenseService.getExpensesList(),
+      _incomeExpenseService.getIncomeList(startDate: sDate, endDate: eDate),
+      _incomeExpenseService.getExpensesList(startDate: sDate, endDate: eDate),
       _financeService.calculate(sDate, eDate),
       _financeService.getFinalizedPeriod(sDate, eDate),
     ]);
@@ -818,14 +818,19 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Cash & Net Profit Snapshot',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14.5,
-                          color: isDark ? AppColors.highlightYellow : AppColors.primary,
+                      Expanded(
+                        child: Text(
+                          'Cash & Net Profit Snapshot',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14.5,
+                            color: isDark ? AppColors.highlightYellow : AppColors.primary,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         '${Formatters.displayDate(Formatters.date(_startDate))} – ${Formatters.displayDate(Formatters.date(_endDate))}',
                         style: TextStyle(fontSize: 11, color: subColor),
@@ -1334,7 +1339,15 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
 
   Widget _buildIncomeTab() {
     if (_incomeList.isEmpty) {
-      return const Center(child: Text('No additional income recorded. Tap + Income above to add.'));
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'No additional income recorded in this period. Tap + Income above to add.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return ListView.separated(
@@ -1413,7 +1426,15 @@ class _FinanceScreenState extends State<FinanceScreen> with SingleTickerProvider
 
   Widget _buildExpensesTab() {
     if (_expenseList.isEmpty) {
-      return const Center(child: Text('No operating expenses recorded. Tap - Expense above to add.'));
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'No operating expenses recorded in this period. Tap - Expense above to add.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return ListView.separated(

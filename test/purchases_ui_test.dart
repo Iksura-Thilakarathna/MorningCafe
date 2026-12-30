@@ -3,6 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:morning_cafe/core/database/database_helper.dart';
 import 'package:morning_cafe/core/theme/app_theme.dart';
+import 'package:morning_cafe/core/utils/formatters.dart';
+import 'package:morning_cafe/features/finance/presentation/finance_screen.dart';
+import 'package:morning_cafe/features/income_expense/data/income_expense_service.dart';
 import 'package:morning_cafe/features/ingredients/data/ingredient_service.dart';
 import 'package:morning_cafe/features/inventory/presentation/inventory_screen.dart';
 import 'package:morning_cafe/features/inventory/presentation/stock_movements_screen.dart';
@@ -206,5 +209,101 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Reversed'), findsOneWidget);
     expect(find.text('Reversal Entry'), findsOneWidget);
+  });
+
+  testWidgets('FinanceScreen filters Income and Expenses lists by selected Today / This Week / Last Week period',
+      (WidgetTester tester) async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final thisMonday = today.subtract(Duration(days: today.weekday - 1));
+    final lastWeekDate = thisMonday.subtract(const Duration(days: 2));
+    final todayStr = Formatters.date(today);
+    final lastWeekStr = Formatters.date(lastWeekDate);
+
+    await tester.runAsync(() async {
+      db = await DatabaseHelper.createInMemoryDatabase();
+      final ie = IncomeExpenseService();
+      await ie.recordAdditionalIncome(
+        transactionDate: todayStr,
+        category: 'Other Business Income',
+        description: 'Today Income Entry',
+        amount: 60.0,
+      );
+      await ie.recordAdditionalIncome(
+        transactionDate: lastWeekStr,
+        category: 'Other Business Income',
+        description: 'Last Week Income Entry',
+        amount: 125.0,
+      );
+      await ie.recordAdditionalExpense(
+        expenseDate: todayStr,
+        category: 'Gas / LP Gas',
+        description: 'Today Expense Entry',
+        amount: 200.0,
+      );
+      await ie.recordAdditionalExpense(
+        expenseDate: lastWeekStr,
+        category: 'Gas / LP Gas',
+        description: 'Last Week Expense Entry',
+        amount: 350.0,
+      );
+    });
+
+    tester.view.physicalSize = const Size(412 * 2.5, 915 * 2.5);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const FinanceScreen(),
+      ),
+    );
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text('Financial Statement').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    // Income tab under This Week -> only Today Income Entry, not Last Week Income Entry
+    await tester.tap(find.widgetWithText(Tab, 'Income'));
+    await tester.pumpAndSettle();
+    expect(find.text('Today Income Entry'), findsOneWidget);
+    expect(find.text('Last Week Income Entry'), findsNothing);
+
+    // Switch filter to Last Week -> only Last Week Income Entry
+    await tester.tap(find.text('Last Week'));
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text('Last Week Income Entry').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Last Week Income Entry'), findsOneWidget);
+    expect(find.text('Today Income Entry'), findsNothing);
+
+    // Switch to Expenses tab under Last Week -> only Last Week Expense Entry
+    await tester.tap(find.widgetWithText(Tab, 'Expenses'));
+    await tester.pumpAndSettle();
+    expect(find.text('Last Week Expense Entry'), findsOneWidget);
+    expect(find.text('Today Expense Entry'), findsNothing);
+
+    // Switch filter to Today -> only Today Expense Entry
+    await tester.tap(find.text('Today'));
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text('Today Expense Entry').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Today Expense Entry'), findsOneWidget);
+    expect(find.text('Last Week Expense Entry'), findsNothing);
   });
 }
