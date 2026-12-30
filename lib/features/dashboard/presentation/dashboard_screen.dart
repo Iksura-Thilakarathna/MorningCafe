@@ -26,7 +26,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   final FinanceService _financeService = FinanceService();
   final InventoryService _inventoryService = InventoryService();
 
-  String _filter = 'Last 7 Days';
+  String _filter = 'This Week';
   late String _startDate;
   late String _endDate;
   bool _isLoading = true;
@@ -37,7 +37,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
-    _applyFilter('Last 7 Days');
+    _applyFilter('This Week');
   }
 
   @override
@@ -51,7 +51,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void _applyFilter(String filter) {
     _filter = filter;
     final now = DateTime.now();
-    final todayStr = Formatters.date(now);
+    final today = DateTime(now.year, now.month, now.day);
+    final todayStr = Formatters.date(today);
+    final thisMonday = today.subtract(Duration(days: today.weekday - 1));
 
     switch (filter) {
       case 'Today':
@@ -59,23 +61,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
         _endDate = todayStr;
         break;
       case 'Yesterday':
-        final yest = now.subtract(const Duration(days: 1));
+        final yest = today.subtract(const Duration(days: 1));
         _startDate = Formatters.date(yest);
         _endDate = Formatters.date(yest);
         break;
-      case 'Last 7 Days':
-        final sevenDaysAgo = now.subtract(const Duration(days: 6));
-        _startDate = Formatters.date(sevenDaysAgo);
-        _endDate = todayStr;
-        break;
       case 'This Week':
-        final monday = now.subtract(Duration(days: now.weekday - 1));
-        _startDate = Formatters.date(monday);
-        _endDate = todayStr;
+        final thisSunday = thisMonday.add(const Duration(days: 6));
+        _startDate = Formatters.date(thisMonday);
+        _endDate = Formatters.date(thisSunday);
         break;
-      case 'Previous Week':
-        final lastMonday = now.subtract(Duration(days: now.weekday + 6));
-        final lastSunday = lastMonday.add(const Duration(days: 6));
+      case 'Last Week':
+        final lastMonday = thisMonday.subtract(const Duration(days: 7));
+        final lastSunday = thisMonday.subtract(const Duration(days: 1));
         _startDate = Formatters.date(lastMonday);
         _endDate = Formatters.date(lastSunday);
         break;
@@ -202,39 +199,88 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildFilterBar() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final filters = ['Today', 'Yesterday', 'Last 7 Days', 'This Week', 'Previous Week'];
+    final accent = isDark ? AppColors.highlightYellow : AppColors.primary;
+    final subColor = isDark ? AppColors.secondaryTextDark : AppColors.secondaryText;
+    final filters = ['Today', 'Yesterday', 'This Week', 'Last Week'];
+
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
-        children: filters.map((f) {
-          final isSelected = _filter == f;
-          return Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(
-              label: Text(
-                f,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                  color: isSelected
-                      ? (isDark ? const Color(0xFF160E0A) : AppColors.darkText)
-                      : (isDark ? AppColors.textDark : AppColors.secondaryText),
+        children: [
+          ...filters.map((f) {
+            final isSelected = _filter == f;
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(
+                  f,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                    color: isSelected
+                        ? (isDark ? const Color(0xFF160E0A) : AppColors.darkText)
+                        : (isDark ? AppColors.textDark : AppColors.secondaryText),
+                  ),
                 ),
+                selected: isSelected,
+                selectedColor: isDark ? AppColors.highlightYellow : AppColors.accentGold.withValues(alpha: 0.22),
+                backgroundColor: isDark ? AppColors.cardDark : AppColors.cardLight,
+                side: BorderSide(
+                  color: isSelected
+                      ? (isDark ? AppColors.highlightYellow : AppColors.accentGold)
+                      : (isDark ? AppColors.borderDark : AppColors.borderLight),
+                ),
+                onSelected: (val) {
+                  if (val) _applyFilter(f);
+                },
               ),
-              selected: isSelected,
-              selectedColor: isDark ? AppColors.highlightYellow : AppColors.accentGold.withValues(alpha: 0.22),
-              backgroundColor: isDark ? AppColors.cardDark : AppColors.cardLight,
+            );
+          }),
+          OutlinedButton.icon(
+            icon: Icon(
+              Icons.calendar_today_outlined,
+              size: 14,
+              color: _filter == 'Custom' ? accent : subColor,
+            ),
+            label: Text(
+              'Custom Range',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: _filter == 'Custom' ? FontWeight.bold : FontWeight.normal,
+                color: _filter == 'Custom' ? accent : (isDark ? AppColors.textDark : AppColors.darkText),
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              backgroundColor: _filter == 'Custom'
+                  ? accent.withValues(alpha: 0.14)
+                  : (isDark ? AppColors.cardDark : AppColors.cardLight),
               side: BorderSide(
-                color: isSelected
-                    ? (isDark ? AppColors.highlightYellow : AppColors.accentGold)
+                color: _filter == 'Custom'
+                    ? accent
                     : (isDark ? AppColors.borderDark : AppColors.borderLight),
               ),
-              onSelected: (val) {
-                if (val) _applyFilter(f);
-              },
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             ),
-          );
-        }).toList(),
+            onPressed: () async {
+              final startDt = DateTime.tryParse(_startDate) ?? DateTime.now();
+              final endDt = DateTime.tryParse(_endDate) ?? DateTime.now();
+              final range = await showDateRangePicker(
+                context: context,
+                firstDate: DateTime(2025),
+                lastDate: DateTime.now().add(const Duration(days: 7)),
+                initialDateRange: DateTimeRange(start: startDt, end: endDt),
+              );
+              if (range != null && mounted) {
+                setState(() {
+                  _filter = 'Custom';
+                  _startDate = Formatters.date(range.start);
+                  _endDate = Formatters.date(range.end);
+                });
+                _loadDashboardData();
+              }
+            },
+          ),
+        ],
       ),
     );
   }
