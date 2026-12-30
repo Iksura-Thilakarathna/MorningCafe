@@ -137,25 +137,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ),
             ),
             const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Morning Cafe',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 18,
-                    color: Theme.of(context).brightness == Brightness.dark ? AppColors.textDark : AppColors.darkText,
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Morning Cafe',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 18,
+                      color: Theme.of(context).brightness == Brightness.dark ? AppColors.textDark : AppColors.darkText,
+                    ),
                   ),
-                ),
-                Text(
-                  '${Formatters.displayDate(_startDate)} - ${Formatters.displayDate(_endDate)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).brightness == Brightness.dark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                  Text(
+                    '${Formatters.displayDate(_startDate)} - ${Formatters.displayDate(_endDate)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).brightness == Brightness.dark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -296,7 +302,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
               size: 18,
               color: isDark ? const Color(0xFF160E0A) : Colors.white,
             ),
-            label: const Text('Record Sales'),
+            label: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('Record Sales'),
+            ),
             style: ElevatedButton.styleFrom(
               backgroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
               foregroundColor: isDark ? const Color(0xFF160E0A) : Colors.white,
@@ -317,7 +326,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
               size: 18,
               color: isDark ? AppColors.highlightYellow : AppColors.primary,
             ),
-            label: const Text('New Purchase'),
+            label: const FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text('New Purchase'),
+            ),
             style: OutlinedButton.styleFrom(
               foregroundColor: isDark ? AppColors.highlightYellow : AppColors.primary,
               side: BorderSide(
@@ -378,16 +390,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      'OPERATIONAL NET PROFIT',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                        color: isDark
-                            ? (netProfit >= 0 ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5))
-                            : AppColors.secondaryText,
+                    Expanded(
+                      child: Text(
+                        'OPERATIONAL NET PROFIT',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: isDark
+                              ? (netProfit >= 0 ? const Color(0xFF86EFAC) : const Color(0xFFFCA5A5))
+                              : AppColors.secondaryText,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
@@ -659,11 +676,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
             children: [
               Icon(Icons.check_circle_outline, color: isDark ? AppColors.highlightGreen : AppColors.success),
               const SizedBox(width: 10),
-              Text(
-                'All inventory levels healthy. No urgent alerts.',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: isDark ? AppColors.highlightGreen : AppColors.success,
+              Expanded(
+                child: Text(
+                  'All inventory levels healthy. No urgent alerts.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: isDark ? AppColors.highlightGreen : AppColors.success,
+                  ),
                 ),
               ),
             ],
