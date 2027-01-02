@@ -49,6 +49,8 @@ class AppConstants {
     'pieces',
     'pcs',
     'bundle',
+    'tub',
+    'tubs',
     'slices',
     'bottles',
     'packs',

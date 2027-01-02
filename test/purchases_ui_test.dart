@@ -413,4 +413,53 @@ void main() {
     expect(find.textContaining('Editing Recorded Sale'), findsNothing);
     expect(find.text('Reset'), findsNothing);
   });
+
+  testWidgets('PurchasesScreen shows tub mode (250 g / tub) and computes LKR 2.00/g for Butter',
+      (WidgetTester tester) async {
+    int? butterId;
+    await tester.runAsync(() async {
+      db = await DatabaseHelper.createInMemoryDatabase();
+      final ings = await IngredientService().getIngredients();
+      butterId = ings.firstWhere((i) => i['name'] == 'Butter')['id'] as int;
+    });
+
+    tester.view.physicalSize = const Size(412 * 2.5, 915 * 2.5);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: PurchasesScreen(
+          initialIngredientId: butterId,
+          initialQuantity: 1,
+        ),
+      ),
+    );
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text('Butter').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('tubs'), findsOneWidget);
+    expect(find.text('g / tub'), findsOneWidget);
+    expect(find.text('Quantity (tubs)'), findsOneWidget);
+    expect(find.text('Price per Tub'), findsOneWidget);
+    expect(find.text('250 g'), findsOneWidget);
+
+    final priceField = find.widgetWithText(TextField, '0.00');
+    await tester.ensureVisible(priceField);
+    await tester.enterText(priceField, '500');
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('250 g • LKR 2.00/g'), findsOneWidget);
+    expect(find.text('LKR 500.00'), findsWidgets);
+  });
 }

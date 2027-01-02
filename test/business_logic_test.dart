@@ -2463,5 +2463,42 @@ void main() {
       final updatedAdj = ledger.firstWhere((m) => m['id'] == adjMov['id']);
       expect(updatedAdj['is_reversed'], equals(1));
     });
+
+    test('44. Butter ingredient is seeded in grams with 250g tub conversion and LKR 500 inflow', () async {
+      final ings = await ingredientService.getIngredients();
+      final butter = ings.firstWhere((i) => i['name'] == 'Butter');
+      final butterId = butter['id'] as int;
+
+      expect(butter['measurement_unit'], equals('grams'));
+      expect(butter['category'], equals('Dairy & Eggs'));
+      expect((butter['units_per_pack'] as num).toDouble(), closeTo(250.0, 0.001));
+
+      final conv = await ingredientService.convertPackageToStock(
+        ingredientId: butterId,
+        packageUnit: 'tub',
+        packageQuantity: 1.0,
+      );
+      expect((conv['stock_quantity'] as num).toDouble(), closeTo(250.0, 0.001));
+      expect((conv['multiplier'] as num).toDouble(), closeTo(250.0, 0.001));
+
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+      await purchaseService.createPurchase(
+        purchaseDate: today,
+        supplierName: 'Keells Super',
+        items: [
+          {
+            'ingredient_id': butterId,
+            'package_quantity': 1.0,
+            'package_unit': 'tub',
+            'conversion_multiplier': 250.0,
+            'total_cost': 500.0,
+          },
+        ],
+      );
+
+      expect(await inventoryService.getUsableStock(butterId, today), closeTo(250.0, 0.001));
+      final updatedButter = await ingredientService.getIngredientById(butterId);
+      expect((updatedButter!['last_unit_cost'] as num).toDouble(), closeTo(2.0, 0.001));
+    });
   });
 }

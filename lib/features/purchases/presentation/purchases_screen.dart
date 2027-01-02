@@ -239,14 +239,25 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     if (lower.contains('sausage') || lower.contains('meat') || lower.contains('roll')) {
       return Icons.lunch_dining_outlined;
     }
-    if (lower.contains('egg')) {
-      return Icons.egg_outlined;
+    if (lower.contains('egg') || lower.contains('butter') || lower.contains('dairy')) {
+      return lower.contains('butter') ? Icons.kitchen_outlined : Icons.egg_outlined;
     }
     if (lower.contains('salad') || lower.contains('tomato') || lower.contains('produce')) {
       return Icons.eco_outlined;
     }
     return Icons.inventory_2_outlined;
   }
+
+  String _containerUnitSingular(Map<String, dynamic>? ing) {
+    final name = (ing?['name'] as String? ?? '').toLowerCase();
+    if (name.contains('butter')) return 'tub';
+    return 'pack';
+  }
+
+  String _containerUnitPlural(Map<String, dynamic>? ing) => '${_containerUnitSingular(ing)}s';
+
+  String _capitalized(String value) =>
+      value.isEmpty ? value : '${value[0].toUpperCase()}${value.substring(1)}';
 
   double _effectivePerPieceCost(double enteredPrice, String unitMode, double unitsPerPack) {
     if (enteredPrice <= 0) return 0.0;
@@ -269,6 +280,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
 
     final baseUnit = ing['measurement_unit'] as String? ?? 'pieces';
     final isPack = unitMode == 'packs';
+    final containerSingular = _containerUnitSingular(ing);
     final usableQty = isPack ? (qty * upp) : qty;
     final totalCost = qty * enteredPrice;
     final perPiecePrice = usableQty > 0 ? (totalCost / usableQty) : 0.0;
@@ -277,7 +289,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
       'ingredient_id': ing['id'] as int,
       'ingredient_name': ing['name'] as String,
       'package_quantity': qty,
-      'package_unit': isPack ? 'pack' : baseUnit,
+      'package_unit': isPack ? containerSingular : baseUnit,
       'conversion_multiplier': isPack ? upp : 1.0,
       'usable_stock_qty': usableQty,
       'unit_price': perPiecePrice,
@@ -378,7 +390,10 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     final shortSupplier = _selectedSupplier.split(' ').first;
     final ingName = ing['name'] as String;
     final qtyStr = Formatters.number(qty);
-    final modeSuffix = mode == 'packs' ? 'pk' : _shortUnit(ing['measurement_unit'] as String? ?? 'pcs');
+    final containerUnit = _containerUnitSingular(ing);
+    final modeSuffix = mode == 'packs'
+        ? (containerUnit == 'pack' ? 'pk' : containerUnit)
+        : _shortUnit(ing['measurement_unit'] as String? ?? 'pcs');
     final defaultName = '$shortSupplier: $qtyStr $ingName · ${Formatters.currency(price)}/$modeSuffix';
 
     final nameCtrl = TextEditingController(text: defaultName);
@@ -548,7 +563,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
               final ingName = lastLineForPreset['ingredient_name'] as String;
               final qty = (lastLineForPreset['package_quantity'] as num).toDouble();
               final enteredPrice = (lastLineForPreset['entered_price'] as num).toDouble();
-              final mode = (lastLineForPreset['package_unit'] == 'pack') ? 'packs' : 'pcs';
+              final pkgLower = (lastLineForPreset['package_unit'] as String? ?? '').toLowerCase();
+              final mode = (pkgLower == 'pack' || pkgLower == 'tub' || pkgLower == 'bundle') ? 'packs' : 'pcs';
               final shortSup = _selectedSupplier.split(' ').first;
               await _purchaseService.saveInflowPreset(
                 name: '$shortSup: ${Formatters.number(qty)} $ingName',
@@ -801,6 +817,8 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
     final selectedIng = _selectedIngredient;
     final selectedIngName = selectedIng?['name'] as String? ?? 'Select Ingredient';
     final selectedBaseUnit = selectedIng?['measurement_unit'] as String? ?? 'pieces';
+    final containerSingular = _containerUnitSingular(selectedIng);
+    final containerPlural = _containerUnitPlural(selectedIng);
 
     final categories = List<String>.from(AppConstants.ingredientCategories);
     if (!categories.contains(_selectedCategory)) {
@@ -1134,7 +1152,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                                 children: [
                                   _buildUnitModeChip('pcs', _shortUnit(selectedBaseUnit), !isPackMode, isDark),
                                   const SizedBox(width: 4),
-                                  _buildUnitModeChip('packs', 'packs', isPackMode, isDark),
+                                  _buildUnitModeChip('packs', containerPlural, isPackMode, isDark),
                                 ],
                               ),
                             ),
@@ -1161,7 +1179,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                                               controller: _unitsPerPackController,
                                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                               decoration: InputDecoration(
-                                                labelText: '${_shortUnit(selectedBaseUnit)} / pack',
+                                                labelText: '${_shortUnit(selectedBaseUnit)} / $containerSingular',
                                                 isDense: true,
                                                 contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                                               ),
@@ -1211,7 +1229,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   _buildFieldLabel(
-                                    isPackMode ? 'Quantity (packs)' : 'Quantity (${_shortUnit(selectedBaseUnit)})',
+                                    isPackMode ? 'Quantity ($containerPlural)' : 'Quantity (${_shortUnit(selectedBaseUnit)})',
                                     subColor,
                                   ),
                                   const SizedBox(height: 6),
@@ -1301,7 +1319,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           _buildFieldLabel(
-                                            isPackMode ? 'Price per Pack' : 'Unit Price',
+                                            isPackMode ? 'Price per ${_capitalized(containerSingular)}' : 'Unit Price',
                                             hasDrift ? driftColor : subColor,
                                           ),
                                           const SizedBox(height: 6),
@@ -1348,7 +1366,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> with SingleTickerProv
                                             hasDrift
                                                 ? '+${Formatters.currency(driftPerPc)} vs last batch'
                                                 : (isPackMode
-                                                    ? 'Per pack'
+                                                    ? 'Per $containerSingular'
                                                     : 'Per ${_singularUnit(selectedBaseUnit) == 'pc' ? 'piece' : _singularUnit(selectedBaseUnit)}'),
                                             style: TextStyle(
                                               fontSize: 11,

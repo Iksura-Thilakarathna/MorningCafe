@@ -234,12 +234,14 @@ class PurchaseService {
         });
 
         // Update latest unit cost and optional category on ingredient record
+        final lowerPkg = pkgUnit.toLowerCase();
         await txn.update(
           'ingredients',
           {
             'last_unit_cost': unitCost,
             if (category != null && category.trim().isNotEmpty) 'category': category.trim(),
-            if (pkgUnit.toLowerCase() == 'pack' && multiplier > 1.0) 'units_per_pack': multiplier,
+            if ((lowerPkg == 'pack' || lowerPkg == 'tub' || lowerPkg == 'bundle') && multiplier > 1.0)
+              'units_per_pack': multiplier,
             'updated_at': now,
           },
           where: 'id = ?',

@@ -30,6 +30,7 @@ class DatabaseHelper {
     await instance._ensureSaladLeavesInGrams(db);
     await instance._ensureSausageBunsNoSaladLeaves(db);
     await instance._ensureChineseRollsConfigured(db);
+    await instance._ensureButterConfigured(db);
     setDatabaseForTesting(db);
     return db;
   }
@@ -56,6 +57,7 @@ class DatabaseHelper {
     await _ensureSaladLeavesInGrams(db);
     await _ensureSausageBunsNoSaladLeaves(db);
     await _ensureChineseRollsConfigured(db);
+    await _ensureButterConfigured(db);
     return db;
   }
 
@@ -83,6 +85,7 @@ class DatabaseHelper {
     await _ensureSaladLeavesInGrams(db);
     await _ensureSausageBunsNoSaladLeaves(db);
     await _ensureChineseRollsConfigured(db);
+    await _ensureButterConfigured(db);
     await _ensureV3Defaults(db);
   }
 
@@ -182,6 +185,11 @@ class DatabaseHelper {
           if (resolvedUpp <= 1.0) resolvedUpp = 10.0;
         } else if (name.contains('egg') && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
           resolvedCat = 'Dairy & Eggs';
+        } else if (name.contains('butter')) {
+          if (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments') {
+            resolvedCat = 'Dairy & Eggs';
+          }
+          if (resolvedUpp <= 1.0) resolvedUpp = 250.0;
         } else if ((name.contains('salad') || name.contains('tomato')) && !name.contains('sauce') && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
           resolvedCat = 'Fresh Produce';
         } else if ((name.contains('serviet') || name.contains('bag')) && (resolvedCat.isEmpty || resolvedCat == 'Sauces & Condiments')) {
@@ -203,6 +211,8 @@ class DatabaseHelper {
             resolvedTarget = 25.0;
           } else if (name.contains('roll')) {
             resolvedTarget = 20.0;
+          } else if (name.contains('butter')) {
+            resolvedTarget = 250.0;
           }
         }
 
@@ -510,6 +520,57 @@ class DatabaseHelper {
           await db.insert('unit_conversions', {
             'ingredient_id': saladId,
             'purchase_unit': 'pack',
+            'stock_unit': 'grams',
+            'multiplier': 250.0,
+            'created_at': now,
+          });
+        }
+      }
+    } catch (_) {
+      // In case table does not exist yet during initial create
+    }
+  }
+
+  Future<void> _ensureButterConfigured(Database db) async {
+    try {
+      final now = DateTime.now().toIso8601String();
+      final existing = await db.query(
+        'ingredients',
+        where: 'LOWER(name) = ?',
+        whereArgs: ['butter'],
+      );
+
+      final int butterId;
+      if (existing.isEmpty) {
+        butterId = await db.insert('ingredients', {
+          'name': 'Butter',
+          'description': 'Cooking and spreading butter purchased in 250g tubs',
+          'measurement_unit': 'grams',
+          'min_stock_level': 100.0,
+          'default_usable_days': 14,
+          'default_storage_info': 'Refrigerate / cool storage',
+          'category': 'Dairy & Eggs',
+          'units_per_pack': 250.0,
+          'prep_target_quantity': 250.0,
+          'is_active': 1,
+          'notes': 'Default seeded item',
+          'created_at': now,
+          'updated_at': now,
+        });
+      } else {
+        butterId = existing.first['id'] as int;
+      }
+
+      for (final unitName in ['tub', 'pack']) {
+        final existingConv = await db.query(
+          'unit_conversions',
+          where: 'ingredient_id = ? AND LOWER(purchase_unit) = ?',
+          whereArgs: [butterId, unitName],
+        );
+        if (existingConv.isEmpty) {
+          await db.insert('unit_conversions', {
+            'ingredient_id': butterId,
+            'purchase_unit': unitName,
             'stock_unit': 'grams',
             'multiplier': 250.0,
             'created_at': now,
@@ -1197,6 +1258,7 @@ class DatabaseHelper {
       {'id': 10, 'name': 'Tomatoes', 'unit': 'grams', 'min': 200.0, 'days': 3, 'storage': 'Chilled container, refrigerated', 'cat': 'Fresh Produce', 'upp': 500.0, 'target': 250.0},
       {'id': 11, 'name': 'Paper Serviettes', 'unit': 'pieces', 'min': 100.0, 'days': null, 'storage': 'Packaging / counter shelf', 'cat': 'Packaging', 'upp': 100.0, 'target': 100.0},
       {'id': 12, 'name': 'Chinese Rolls', 'unit': 'pieces', 'min': 20.0, 'days': 3, 'storage': 'Chilled container, refrigerator / freezer', 'cat': 'Ready-to-Fry Catering', 'upp': 10.0, 'target': 20.0},
+      {'id': 13, 'name': 'Butter', 'unit': 'grams', 'min': 100.0, 'days': 14, 'storage': 'Refrigerate / cool storage', 'cat': 'Dairy & Eggs', 'upp': 250.0, 'target': 250.0, 'desc': 'Cooking and spreading butter purchased in 250g tubs'},
     ];
 
     for (final ing in initialIngredients) {
@@ -1301,6 +1363,20 @@ class DatabaseHelper {
       'purchase_unit': 'pack',
       'stock_unit': 'pieces',
       'multiplier': 10.0,
+      'created_at': now,
+    });
+    await db.insert('unit_conversions', {
+      'ingredient_id': 13,
+      'purchase_unit': 'tub',
+      'stock_unit': 'grams',
+      'multiplier': 250.0,
+      'created_at': now,
+    });
+    await db.insert('unit_conversions', {
+      'ingredient_id': 13,
+      'purchase_unit': 'pack',
+      'stock_unit': 'grams',
+      'multiplier': 250.0,
       'created_at': now,
     });
 
