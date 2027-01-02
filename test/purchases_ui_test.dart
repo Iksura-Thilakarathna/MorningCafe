@@ -11,8 +11,11 @@ import 'package:morning_cafe/features/ingredients/data/ingredient_service.dart';
 import 'package:morning_cafe/features/inventory/presentation/inventory_screen.dart';
 import 'package:morning_cafe/features/inventory/presentation/stock_movements_screen.dart';
 import 'package:morning_cafe/features/more/presentation/more_screen.dart';
+import 'package:morning_cafe/features/products/data/product_service.dart';
 import 'package:morning_cafe/features/purchases/data/purchase_service.dart';
 import 'package:morning_cafe/features/purchases/presentation/purchases_screen.dart';
+import 'package:morning_cafe/features/sales/data/sales_service.dart';
+import 'package:morning_cafe/features/sales/presentation/sales_screen.dart';
 import 'package:morning_cafe/features/wastage/data/wastage_service.dart';
 
 void main() {
@@ -370,5 +373,44 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(find.text(expectedLastWeekRange), findsOneWidget);
+  });
+
+  testWidgets('SalesScreen omits Editing Recorded Sale banner and Reset button when editing',
+      (WidgetTester tester) async {
+    await tester.runAsync(() async {
+      db = await DatabaseHelper.createInMemoryDatabase();
+      final products = await ProductService().getProducts();
+      final firstProductId = products.first['id'] as int;
+      await SalesService().recordDailySales(
+        saleDate: Formatters.date(DateTime.now()),
+        productQuantities: {firstProductId: 2},
+      );
+    });
+
+    tester.view.physicalSize = const Size(412 * 2.5, 915 * 2.5);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: const SalesScreen(),
+      ),
+    );
+    await tester.pump();
+    for (int i = 0; i < 30; i++) {
+      if (find.text('Edit Daily Sales').evaluate().isNotEmpty) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('Edit Daily Sales'), findsOneWidget);
+    expect(find.textContaining('Editing Recorded Sale'), findsNothing);
+    expect(find.text('Reset'), findsNothing);
   });
 }

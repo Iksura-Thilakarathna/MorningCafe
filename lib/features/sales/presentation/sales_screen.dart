@@ -414,78 +414,36 @@ class _SalesScreenState extends State<SalesScreen> {
   }
 
   Widget _buildEditStatusBanner() {
-    if (_editingSaleId == null) return const SizedBox.shrink();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final dateStr = Formatters.date(_selectedDate);
-    final relTag = _relativeDateTag(dateStr);
-
-    if (_isLockedExistingSale) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: Card(
-          color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
-          child: ListTile(
-            dense: true,
-            leading: Icon(
-              _isCancelledSale ? Icons.cancel_outlined : Icons.lock_outline,
-              color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-            ),
-            title: Text(
-              _isCancelledSale ? 'Cancelled Sale Record' : 'Historical Sale (Locked)',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 13,
-                color: isDark ? AppColors.textDark : AppColors.darkText,
-              ),
-            ),
-            subtitle: Text(
-              _isCancelledSale
-                  ? 'This daily sale was cancelled and cannot be edited.'
-                  : 'Only today and yesterday sales can be edited.',
-              style: TextStyle(
-                fontSize: 11,
-                color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
-              ),
-            ),
-          ),
-        ),
-      );
+    if (_editingSaleId == null || !_isLockedExistingSale) {
+      return const SizedBox.shrink();
     }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Card(
-        color: isDark ? AppColors.darkWarningBackground : AppColors.warningBackground,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: isDark ? AppColors.highlightYellow : AppColors.warning, width: 1.2),
-        ),
+        color: isDark ? AppColors.surfaceWarmDark : AppColors.surfaceWarm,
         child: ListTile(
           dense: true,
-          leading: Icon(Icons.edit_note, color: isDark ? AppColors.highlightYellow : AppColors.warning),
+          leading: Icon(
+            _isCancelledSale ? Icons.cancel_outlined : Icons.lock_outline,
+            color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
+          ),
           title: Text(
-            'Editing Recorded Sale ($relTag)',
+            _isCancelledSale ? 'Cancelled Sale Record' : 'Historical Sale (Locked)',
             style: TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 13,
-              color: isDark ? AppColors.highlightYellow : AppColors.darkText,
+              color: isDark ? AppColors.textDark : AppColors.darkText,
             ),
           ),
           subtitle: Text(
-            'Adjust quantities below and tap Update Daily Sales.',
+            _isCancelledSale
+                ? 'This daily sale was cancelled and cannot be edited.'
+                : 'Only today and yesterday sales can be edited.',
             style: TextStyle(
               fontSize: 11,
-              color: isDark ? AppColors.textDark : AppColors.secondaryText,
-            ),
-          ),
-          trailing: TextButton(
-            onPressed: () => _loadProducts(showLoader: false, loadSavedForDate: true),
-            child: Text(
-              'Reset',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: isDark ? AppColors.highlightYellow : AppColors.primary,
-              ),
+              color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText,
             ),
           ),
         ),
@@ -569,7 +527,15 @@ class _SalesScreenState extends State<SalesScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('Expected Ingredient Consumption', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? AppColors.textDark : AppColors.darkText)),
+                Expanded(
+                  child: Text(
+                    'Expected Ingredient Consumption',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: isDark ? AppColors.textDark : AppColors.darkText),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 Text('${_expectedUsageList.length} items', style: TextStyle(fontSize: 11, color: isDark ? AppColors.secondaryTextDark : AppColors.secondaryText)),
               ],
             ),
@@ -585,7 +551,15 @@ class _SalesScreenState extends State<SalesScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(name, style: TextStyle(fontSize: 12, color: isDark ? AppColors.textDark : AppColors.darkText)),
+                    Expanded(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: isDark ? AppColors.textDark : AppColors.darkText),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     Text(
                       Formatters.quantity(qty, unit),
                       style: TextStyle(
@@ -676,7 +650,15 @@ class _SalesScreenState extends State<SalesScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('Daily Sales Revenue:', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: isDark ? AppColors.textDark : AppColors.darkText)),
+            Expanded(
+              child: Text(
+                'Daily Sales Revenue:',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: isDark ? AppColors.textDark : AppColors.darkText),
+              ),
+            ),
+            const SizedBox(width: 8),
             Text(
               Formatters.currency(totalRevenue),
               style: TextStyle(
